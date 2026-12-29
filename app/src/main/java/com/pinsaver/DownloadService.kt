@@ -18,11 +18,16 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
@@ -35,6 +40,9 @@ import java.util.concurrent.TimeUnit
 class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadMutex = Mutex()
+    private val activeRequests = AtomicInteger(0)
+    private val requestLock = Any()
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -49,12 +57,26 @@ class DownloadService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        startForegroundWithNotification()
-        scope.launch { runDownload(pinUrl, startId) }
+        synchronized(requestLock) {
+            activeRequests.incrementAndGet()
+            startForegroundWithNotification()
+        }
+        scope.launch {
+            try {
+                downloadMutex.withLock { runDownload(pinUrl) }
+            } finally {
+                synchronized(requestLock) {
+                    if (activeRequests.decrementAndGet() == 0) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf(startId)
+                    }
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
-    private suspend fun runDownload(pinUrl: String, startId: Int) {
+    private suspend fun runDownload(pinUrl: String) {
         var workDir: File? = null
         try {
             notifyProgress(getString(R.string.notif_preparing))
@@ -69,13 +91,13 @@ class DownloadService : Service() {
             val pinId = PinLinkParser.pinIdFrom(resolvedUrl)
                 ?: throw IOException("немає id піна в $resolvedUrl")
 
-            val media = PinApi(client).fetch(pinId)
+            val media = PinApi(client).fetch(pinId, settings.quality)
             if (media !is PinMedia.Video) {
                 notifyDone(getString(R.string.toast_not_video), null)
                 return
             }
 
-            workDir = File(cacheDir, "pin-$pinId").apply { mkdirs() }
+            workDir = File(cacheDir, "download-${UUID.randomUUID()}").apply { mkdirs() }
             val audioOnly = settings.mode == SaveMode.AUDIO_ONLY
             val fileName = buildFileName(media, audioOnly)
             val downloader = MediaDownloader(client)
@@ -113,13 +135,13 @@ class DownloadService : Service() {
 
             notifyDone(getString(R.string.notif_done), savedUri)
             toast(getString(R.string.toast_saved))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             notifyDone(getString(R.string.notif_failed), null)
             toast(getString(R.string.toast_failed, e.message ?: e.javaClass.simpleName))
         } finally {
             runCatching { workDir?.deleteRecursively() }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
         }
     }
 
@@ -160,17 +182,26 @@ class DownloadService : Service() {
         progress: MediaDownloader.Progress,
     ): Uri {
         val mime = if (audioOnly) "audio/mp4" else "video/mp4"
-        val tree = Uri.parse(folderUri)
+        val treeUri = Uri.parse(folderUri)
+        val parentDocumentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+            treeUri,
+            android.provider.DocumentsContract.getTreeDocumentId(treeUri),
+        )
         val docUri = android.provider.DocumentsContract.createDocument(
             contentResolver,
-            tree,
+            parentDocumentUri,
             mime,
             fileName,
         ) ?: throw IOException("не вдалося створити файл у обраній теці")
-        contentResolver.openOutputStream(docUri)?.use { out ->
-            downloader.download(media, workDir, out, mode, qualityFor(mode), progress)
-        } ?: throw IOException("не вдалося відкрити $docUri")
-        return docUri
+        try {
+            contentResolver.openOutputStream(docUri)?.use { out ->
+                downloader.download(media, workDir, out, mode, qualityFor(mode), progress)
+            } ?: throw IOException("не вдалося відкрити $docUri")
+            return docUri
+        } catch (e: Exception) {
+            runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, docUri) }
+            throw e
+        }
     }
 
     private fun qualityFor(mode: SaveMode): Quality = SettingsStore.get(this).quality
@@ -189,31 +220,47 @@ class DownloadService : Service() {
         progress: MediaDownloader.Progress,
     ): Uri {
         val resolver = contentResolver
-        val relativePath = if (audioOnly) {
-            "${Environment.DIRECTORY_MUSIC}/PinSaver"
-        } else {
-            "${Environment.DIRECTORY_MOVIES}/PinSaver"
-        }
+        val directory = if (audioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
         val mime = if (audioOnly) "audio/mp4" else "video/mp4"
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Video.Media.MIME_TYPE, mime)
-            put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val collection = if (audioOnly) {
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (audioOnly) {
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+        } else if (audioOnly) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         } else {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$directory/PinSaver")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            } else {
+                val folder = File(
+                    Environment.getExternalStoragePublicDirectory(directory),
+                    "PinSaver",
+                )
+                if (!folder.exists() && !folder.mkdirs()) {
+                    throw IOException("не вдалося створити теку ${folder.absolutePath}")
+                }
+                put(MediaStore.MediaColumns.DATA, File(folder, fileName).absolutePath)
+            }
         }
         val uri = resolver.insert(collection, values) ?: throw IOException("MediaStore відмовив")
         try {
             resolver.openOutputStream(uri)?.use { out ->
                 downloader.download(media, workDir, out, mode, qualityFor(mode), progress)
             } ?: throw IOException("не вдалося відкрити $uri")
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val completed = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, completed, null, null)
+            }
             return uri
         } catch (e: Exception) {
             resolver.delete(uri, null, null)

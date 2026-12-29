@@ -17,6 +17,18 @@ import androidx.core.content.ContextCompat
  */
 class ShareReceiverActivity : ComponentActivity() {
 
+    private var pendingUrl: String? = null
+    private val storagePermissionLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val url = pendingUrl
+        pendingUrl = null
+        if (granted && url != null) continueWithUrl(url) else {
+            toast(getString(R.string.toast_failed, "storage permission denied"))
+            finish()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val text = intent?.getStringExtra(Intent.EXTRA_TEXT)
@@ -34,7 +46,20 @@ class ShareReceiverActivity : ComponentActivity() {
             return
         }
         requestNotificationPermissionIfNeeded()
+        val usesCustomFolder = SettingsStore.get(this).folderUri != null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !usesCustomFolder &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingUrl = url
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        continueWithUrl(url)
+    }
 
+    private fun continueWithUrl(url: String) {
+        val pinId = PinLinkParser.pinIdFrom(url)
         // Дубль-детект: якщо цей пін уже завантажений — пропонуємо відкрити
         // наявний файл замість повторного завантаження.
         val existing = pinId?.let { HistoryStore(this).find(it) }

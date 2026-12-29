@@ -3,26 +3,17 @@ package com.pinsaver
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 
-/** Завантаження відео/звіку піна та запис у вказаний OutputStream. */
+/** Завантаження відео/звуку піна та запис у вказаний OutputStream. */
 class MediaDownloader(private val client: OkHttpClient) {
 
-    /**
-     * Колбек прогресу: [percent] у 0..100, скільки байтів уже записано з
-     * очікуваного [total] (null, якщо обсяг заздалегідь невідомий).
-     */
     fun interface Progress {
         fun onProgress(percent: Int, written: Long, total: Long?)
     }
 
-    /**
-     * Завантажує вміст піна за [mode] у [out] і повертає кількість байтів.
-     *
-     * HLS: прогрес 0–80% — завантаження потоків, 80–100% — мукс/копія,
-     * тож смуга росте рівно, без стрибків назад.
-     */
     fun download(
         video: PinMedia.Video,
         workDir: File,
@@ -32,35 +23,73 @@ class MediaDownloader(private val client: OkHttpClient) {
         progress: Progress,
     ): Long {
         if (!video.hls) {
-            return copyUrl(video.url, out) { _, written, total ->
-                progress.onProgress(percentOf(written, total), written, total)
+            val source = File(workDir, "progressive-source.mp4")
+            FileOutputStream(source).use { fileOut ->
+                copyUrl(video.url, fileOut) { _, written, total ->
+                    progress.onProgress(percentOf(written, total), written, total)
+                }
             }
+            if (mode == SaveMode.VIDEO_WITH_AUDIO) {
+                source.inputStream().buffered(1 shl 16).use { it.copyTo(out) }
+                return source.length()
+            }
+            val extracted = File(workDir, if (mode == SaveMode.AUDIO_ONLY) "audio-only.m4a" else "video-only.mp4")
+            Mp4TrackExtractor.extract(source, extracted, audio = mode == SaveMode.AUDIO_ONLY)
+            val result = extracted.inputStream().buffered(1 shl 16).use { input ->
+                input.copyTo(out, 1 shl 16)
+            }
+            return result
         }
 
         val masterText = getText(video.url)
-        val audioUrls = HlsPlaylist.parseAudioRenditions(masterText, video.url)
+        val audioRenditions = HlsPlaylist.parseAudioRenditions(masterText, video.url)
+        val variants = HlsPlaylist.parseMaster(masterText, video.url)
+            .filter { quality.capDimension == 0 || it.qualityDimension in 1..quality.capDimension }
+        val best = variants.maxByOrNull { it.bandwidth }
+            ?: throw IOException("HLS: немає варіантів якості нижче ${quality.capDimension}p")
 
         if (mode == SaveMode.AUDIO_ONLY) {
-            val audioUrl = audioUrls.firstOrNull() ?: throw IOException("У піна без аудіодоріжки")
-            val audioMedia = HlsPlaylist.parseMedia(getText(audioUrl), audioUrl)
-            if (audioMedia.segments.isEmpty()) throw IOException("HLS: немає аудіосегментів")
-            val audioFile = File(workDir, "audio.m4s")
-            return streamSegments(audioMedia, audioFile, progress, 0, 90)
-                .let { size -> copyFile(audioFile, out, progress, 90, 100, size) }
+            val selectedAudio = best.audioGroup?.let { group ->
+                audioRenditions.filter { it.groupId == group }
+                    .maxByOrNull { (if (it.isDefault) 2 else 0) + (if (it.autoSelect) 1 else 0) }
+            }
+            val audioSource = if (selectedAudio != null) {
+                val audioMedia = HlsPlaylist.parseMedia(getText(selectedAudio.url), selectedAudio.url)
+                if (audioMedia.segments.isEmpty()) throw IOException("HLS: немає аудіосегментів")
+                val audioFile = File(workDir, "audio.m4s")
+                streamSegments(audioMedia, audioFile, progress, 0, 75)
+                audioFile
+            } else {
+                if (!best.hasAudioCodec) throw IOException("HLS: вибраний варіант не містить аудіодоріжки")
+                val muxedMedia = HlsPlaylist.parseMedia(getText(best.url), best.url)
+                if (muxedMedia.segments.isEmpty()) throw IOException("HLS: немає медіасегментів")
+                val muxedFile = File(workDir, "muxed-source.m4s")
+                streamSegments(muxedMedia, muxedFile, progress, 0, 75)
+                muxedFile
+            }
+            val audioMp4 = File(workDir, "audio-only.m4a")
+            Mp4TrackExtractor.extract(audioSource, audioMp4, audio = true)
+            return copyFile(audioMp4, out, progress, 75, 100, audioMp4.length())
         }
 
-        val variants = HlsPlaylist.parseMaster(masterText, video.url)
-            .filter { it.height == 0 || quality.capHeight == 0 || it.height <= quality.capHeight }
-        val best = variants.maxByOrNull { it.bandwidth }
-            ?: throw IOException("HLS: немає варіантів якості нижче ${quality.capHeight}p")
         val videoMedia = HlsPlaylist.parseMedia(getText(best.url), best.url)
         if (videoMedia.segments.isEmpty()) throw IOException("HLS: немає відеосегментів")
 
-        val audioMedia = if (mode == SaveMode.VIDEO_WITH_AUDIO) {
-            audioUrls.firstOrNull()?.let { HlsPlaylist.parseMedia(getText(it), it) }
-                ?.takeIf { it.segments.isNotEmpty() }
+        val selectedAudio = best.audioGroup?.let { group ->
+            audioRenditions.filter { it.groupId == group }
+                .maxByOrNull { (if (it.isDefault) 2 else 0) + (if (it.autoSelect) 1 else 0) }
+        }
+        val audioMedia = if (mode == SaveMode.VIDEO_WITH_AUDIO && selectedAudio != null) {
+            HlsPlaylist.parseMedia(getText(selectedAudio.url), selectedAudio.url)
+                .takeIf { it.segments.isNotEmpty() }
+                ?: throw IOException("HLS: вибрана аудіодоріжка порожня")
         } else {
             null
+        }
+        if (mode == SaveMode.VIDEO_WITH_AUDIO && best.audioGroup != null &&
+            selectedAudio == null && !best.hasAudioCodec
+        ) {
+            throw IOException("HLS: не знайдено аудіодоріжку групи ${best.audioGroup}")
         }
 
         val videoExpected = expectedBytes(videoMedia)
@@ -87,18 +116,21 @@ class MediaDownloader(private val client: OkHttpClient) {
                 val p = (80 + written * 20 / muxTotal).toInt().coerceIn(80, 100)
                 progress.onProgress(p, written, muxTotal)
             }
+        } else if (mode == SaveMode.VIDEO_ONLY && best.hasAudioCodec) {
+            val videoOnly = File(workDir, "video-only.mp4")
+            Mp4TrackExtractor.extract(videoFile, videoOnly, audio = false)
+            copyFile(videoOnly, out, progress, 80, 100, videoOnly.length())
         } else {
             copyFile(videoFile, out, progress, 80, 100, videoExpected)
         }
         return videoFile.length() + audioBytes
     }
 
-    /** Качає сегменти у файл; [percentOfDone] відображає локальний прогрес у загальний. */
     private fun downloadSegments(
         media: HlsPlaylist.Media,
         target: File,
         grandTotal: Long,
-        progress: MediaDownloader.Progress,
+        progress: Progress,
         percentOfDone: (Long) -> Int,
     ) {
         var written = 0L
@@ -114,11 +146,10 @@ class MediaDownloader(private val client: OkHttpClient) {
         }
     }
 
-    /** Алій для аудіо: сегменти → файл → вихід із власним прогресом. */
     private fun streamSegments(
         media: HlsPlaylist.Media,
         target: File,
-        progress: MediaDownloader.Progress,
+        progress: Progress,
         start: Int,
         end: Int,
     ): Long {
@@ -128,14 +159,15 @@ class MediaDownloader(private val client: OkHttpClient) {
             media.init?.let { written += copyRange(it, out) }
             for (segment in media.segments) written += copyRange(segment, out)
         }
-        progress.onProgress(((start + (end - start) * written / total)).toInt(), written, total)
+        val percent = (start + (end - start) * written / total).toInt().coerceIn(start, end)
+        progress.onProgress(percent, written, total)
         return written
     }
 
     private fun copyFile(
         source: File,
         out: OutputStream,
-        progress: MediaDownloader.Progress,
+        progress: Progress,
         start: Int,
         end: Int,
         total: Long?,
@@ -180,17 +212,47 @@ class MediaDownloader(private val client: OkHttpClient) {
     }
 
     private fun copyRange(range: HlsPlaylist.Range, out: OutputStream): Long {
+        val ranged = range.length >= 0
         val requestBuilder = Request.Builder()
             .url(range.uri)
             .header("User-Agent", PinApi.USER_AGENT)
-        if (range.length >= 0) {
+        if (ranged) {
             requestBuilder.header("Range", "bytes=${range.offset}-${range.offset + range.length - 1}")
         }
         client.newCall(requestBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} для ${range.uri}")
             val body = response.body ?: throw IOException("порожня відповідь для ${range.uri}")
-            val copied = body.byteStream().copyTo(out, 1 shl 16)
-            if (range.length >= 0 && copied != range.length) {
+            val source = body.source()
+            if (!ranged) return source.inputStream().use { it.copyTo(out, 1 shl 16) }
+
+            val copied = if (response.code == 206) {
+                val expectedRange = "bytes ${range.offset}-${range.offset + range.length - 1}/"
+                val actualRange = response.header("Content-Range")
+                if (actualRange == null || !actualRange.startsWith(expectedRange)) {
+                    throw IOException("Range: сервер повернув неочікуваний Content-Range ($actualRange)")
+                }
+                source.inputStream().use { it.copyTo(out, 1 shl 16) }
+            } else {
+                // Some CDNs ignore Range and return the complete resource (200).
+                // Slice it locally rather than writing the wrong bytes or failing needlessly.
+                try {
+                    source.skip(range.offset)
+                } catch (e: java.io.EOFException) {
+                    throw IOException("Range: ресурс коротший за offset ${range.offset}", e)
+                }
+                var left = range.length
+                val buffer = ByteArray(1 shl 16)
+                var count = 0L
+                while (left > 0) {
+                    val read = source.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                    if (read == -1) break
+                    out.write(buffer, 0, read)
+                    count += read
+                    left -= read
+                }
+                count
+            }
+            if (copied != range.length) {
                 throw IOException("Range: очікували ${range.length} байтів, отримали $copied")
             }
             return copied
