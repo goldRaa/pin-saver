@@ -1,0 +1,20 @@
+# Gradle / build
+.gradle/
+build/
+app/build/
+.kotlin/
+
+# Local SDK path
+local.properties
+
+# APK artifacts (build outputs are reproducible)
+*.apk
+*.aab
+
+# IDE
+.idea/
+*.iml
+
+# OS
+Thumbs.db
+.DS_Store

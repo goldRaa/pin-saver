@@ -1,0 +1,133 @@
+package com.pinsaver
+
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import java.io.File
+import java.io.OutputStream
+import java.nio.ByteBuffer
+
+/**
+ * Зливає fMP4-відео і fMP4-аудіо (HLS init + сегменти) в один MP4 без перекодування.
+ *
+ * Використовує лише системні API Android: [MediaExtractor] читає обидва потоки,
+ * [MediaMuxer] пише один MP4. Тимчасовий файл потрібен, бо MediaMuxer пише у
+ * FileDescriptor/шлях, а не в довільний OutputStream.
+ */
+class FMp4Muxer(
+    private val videoFile: File,
+    private val audioFile: File,
+) {
+
+    /** Колбек прогресу мукса: [percent] рахується від загального обсягу вхідних потоків. */
+    fun interface Progress {
+        fun onProgress(percent: Int, written: Long, total: Long?)
+    }
+
+    fun muxTo(out: OutputStream, progress: Progress? = null) {
+        val muxed = File(videoFile.parentFile, "muxed.mp4")
+        try {
+            mux(muxed, progress)
+            muxed.inputStream().use { it.copyTo(out) }
+        } finally {
+            muxed.delete()
+        }
+    }
+
+    private fun mux(target: File, progress: Progress?) {
+        val muxer = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val extractors = mutableListOf(
+            TrackSource(videoFile, isVideo = true),
+            TrackSource(audioFile, isVideo = false),
+        )
+        try {
+            val tracks = extractors.filter { it.extractor != null }.map {
+            val extractor = it.extractor!!
+            val index = findTrack(extractor, it.isVideo)
+            if (index < 0) throw IllegalStateException(
+                if (it.isVideo) "у відео немає відеодоріжки" else "у аудіо немає аудіодоріжки",
+            )
+            extractor.selectTrack(index)
+            val format = extractor.getTrackFormat(index)
+            val outputIndex = muxer.addTrack(format)
+            TrackCopy(extractor, outputIndex, it.file.length())
+        }
+            muxer.start()
+            copyTracks(muxer, tracks, progress)
+        } finally {
+            runCatching { muxer.stop() }
+            muxer.release()
+            extractors.forEach { runCatching { it.extractor?.release() } }
+        }
+    }
+
+    private fun copyTracks(
+        muxer: MediaMuxer,
+        tracks: List<TrackCopy>,
+        progress: Progress?,
+    ) {
+        val bufferSize = 1 shl 20
+        val buffer = ByteBuffer.allocate(bufferSize)
+        val info = MediaCodec.BufferInfo()
+        // Очікуваний обсяг для прогресу: розміри вхідних потоків (без перекодування
+        // вихід приблизно дорівнює сумі).
+        val totalFinal = tracks.sumOf { it.sourceBytes }
+        var written = 0L
+
+        // MediaMuxer вимагає хронологічний порядок запису між доріжками,
+        // тому беремо найраніший семпл серед усіх активних джерел.
+        while (true) {
+            val next = tracks.filter { !it.done }.minByOrNull { it.extractor.sampleTime } ?: break
+            val extractor = next.extractor
+            val time = extractor.sampleTime
+            if (time == -1L) {
+                next.done = true
+                continue
+            }
+            buffer.clear()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) {
+                next.done = true
+                continue
+            }
+            info.offset = 0
+            info.size = size
+            info.presentationTimeUs = time
+            info.flags = extractor.sampleFlags
+            muxer.writeSampleData(next.outputIndex, buffer, info)
+            extractor.advance()
+            written += size
+            progress?.onProgress(
+                if (totalFinal > 0) (written * 100 / totalFinal).toInt().coerceIn(0, 100) else 0,
+                written,
+                totalFinal.takeIf { it > 0 },
+            )
+        }
+    }
+
+    private fun findTrack(extractor: MediaExtractor, isVideo: Boolean): Int {
+        for (i in 0 until extractor.trackCount) {
+            val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+            if (isVideo && mime.startsWith("video/")) return i
+            if (!isVideo && mime.startsWith("audio/")) return i
+        }
+        return -1
+    }
+
+    private class TrackSource(val file: File, val isVideo: Boolean) {
+        val extractor: MediaExtractor? = if (file.length() > 0) {
+            MediaExtractor().apply { setDataSource(file.absolutePath) }
+        } else {
+            null
+        }
+    }
+
+    private class TrackCopy(
+        val extractor: MediaExtractor,
+        val outputIndex: Int,
+        val sourceBytes: Long,
+    ) {
+        var done = false
+    }
+}

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PinSaver</string>
+    <string name="channel_downloads">Video downloads</string>
+    <string name="notif_downloading">Downloading video from Pinterest</string>
+    <string name="notif_preparing">Preparing…</string>
+    <string name="notif_saving">Saving…</string>
+    <string name="notif_progress">%1$d%%</string>
+    <string name="notif_done">Video saved</string>
+    <string name="notif_failed">Couldn\'t download the video</string>
+    <string name="toast_saved">Video saved to Movies/PinSaver</string>
+    <string name="toast_not_video">This link is not a video</string>
+    <string name="toast_no_link">No Pinterest link found in the shared text</string>
+    <string name="toast_bad_link">Couldn\'t recognize the link</string>
+    <string name="toast_failed">Download failed: %1$s</string>
+
+    <!-- Settings screen -->
+    <string name="settings_title">PinSaver settings</string>
+    <string name="settings_folder">Save location</string>
+    <string name="settings_folder_default">Movies/PinSaver (gallery)</string>
+    <string name="settings_folder_choose">Choose folder…</string>
+    <string name="settings_folder_reset">Reset (use default)</string>
+    <string name="settings_quality">Video quality</string>
+    <string name="quality_best">Best</string>
+    <string name="quality_720">up to 720p</string>
+    <string name="quality_480">up to 480p</string>
+    <string name="quality_240">up to 240p (data saver)</string>
+    <string name="settings_mode">What to save</string>
+    <string name="mode_video_audio">Video + audio</string>
+    <string name="mode_video">Video only</string>
+    <string name="mode_audio">Audio only (m4a)</string>
+    <string name="settings_wifi_only">Unmetered network only (Wi-Fi)</string>
+    <string name="settings_confirm">Ask before downloading</string>
+    <string name="toast_wifi_only">Connect to Wi-Fi or disable this in settings</string>
+    <string name="toast_not_video_service">This link is not a video</string>
+
+    <!-- Confirm dialog -->
+    <string name="dialog_confirm_title">Download this video?</string>
+    <string name="dialog_download">Download</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="dialog_quality">Quality</string>
+    <string name="dialog_mode">Content</string>
+    <string name="notif_action_open">Open</string>
+
+    <!-- History -->
+    <string name="history_title">Download history</string>
+    <string name="history_empty">History is empty</string>
+    <string name="history_clear">Clear history</string>
+    <string name="history_clear_confirm">Remove all history entries? Files will stay.</string>
+    <string name="history_delete">Remove entry</string>
+    <string name="history_delete_confirm">Remove this entry from history? The file will stay.</string>
+    <string name="settings_history">Download history</string>
+    <string name="dup_title">Already downloaded</string>
+    <string name="dup_message">This video is in your history: «%1$s». Open it instead of downloading again?</string>
+    <string name="dup_open">Open</string>
+    <string name="dup_download">Download again</string>
+</resources>

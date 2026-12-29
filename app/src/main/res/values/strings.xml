@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PinSaver</string>
+    <string name="channel_downloads">Завантаження відео</string>
+    <string name="notif_downloading">Завантаження відео з Pinterest</string>
+    <string name="notif_preparing">Підготовка…</string>
+    <string name="notif_saving">Збереження…</string>
+    <string name="notif_progress">%1$d%%</string>
+    <string name="notif_done">Відео збережено</string>
+    <string name="notif_failed">Не вдалося завантажити відео</string>
+    <string name="toast_saved">Відео збережено у Movies/PinSaver</string>
+    <string name="toast_not_video">Це посилання не на відео</string>
+    <string name="toast_no_link">У тексті немає посилання на Pinterest</string>
+    <string name="toast_bad_link">Не вдалося розпізнати посилання</string>
+    <string name="toast_failed">Помилка завантаження: %1$s</string>
+
+    <!-- Екран налаштувань -->
+    <string name="settings_title">Налаштування PinSaver</string>
+    <string name="settings_folder">Тека збереження</string>
+    <string name="settings_folder_default">Movies/PinSaver (галерея)</string>
+    <string name="settings_folder_choose">Обрати теку…</string>
+    <string name="settings_folder_reset">Скинути (як за замовчуванням)</string>
+    <string name="settings_quality">Якість відео</string>
+    <string name="quality_best">Найкраща</string>
+    <string name="quality_720">до 720p</string>
+    <string name="quality_480">до 480p</string>
+    <string name="quality_240">до 240p (економія)</string>
+    <string name="settings_mode">Що зберігати</string>
+    <string name="mode_video_audio">Відео + звук</string>
+    <string name="mode_video">Лише відео</string>
+    <string name="mode_audio">Лише звук (m4a)</string>
+    <string name="settings_wifi_only">Лише нелімітна мережа (Wi-Fi)</string>
+    <string name="settings_confirm">Питати перед завантаженням</string>
+    <string name="toast_wifi_only">Підключіться до Wi-Fi або вимкніть це в налаштуваннях</string>
+    <string name="toast_not_video_service">Це посилання не на відео</string>
+
+    <!-- Діалог підтвердження -->
+    <string name="dialog_confirm_title">Завантажити відео?</string>
+    <string name="dialog_download">Завантажити</string>
+    <string name="dialog_cancel">Скасувати</string>
+    <string name="dialog_quality">Якість</string>
+    <string name="dialog_mode">Зміст</string>
+    <string name="notif_action_open">Відкрити</string>
+
+    <!-- Історія -->
+    <string name="history_title">Історія завантажень</string>
+    <string name="history_empty">Історія порожня</string>
+    <string name="history_clear">Очистити історію</string>
+    <string name="history_clear_confirm">Видалити всі записи історії? Файли залишаться.</string>
+    <string name="history_delete">Видалити запис</string>
+    <string name="history_delete_confirm">Видалити запис з історії? Файл залишиться.</string>
+    <string name="settings_history">Історія завантажень</string>
+    <string name="dup_title">Вже завантажено</string>
+    <string name="dup_message">Це відео є в історії: «%1$s». Відкрити замість повторного завантаження?</string>
+    <string name="dup_open">Відкрити</string>
+    <string name="dup_download">Завантажити знову</string>
+</resources>
