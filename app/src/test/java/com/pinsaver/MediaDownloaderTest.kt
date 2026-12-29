@@ -74,9 +74,13 @@ class MediaDownloaderTest {
                 "/master.m3u8" -> MockResponse().setBody(master)
                 "/v.m3u8" -> MockResponse().setBody(videoPlaylist)
                 "/v.cmfv" -> {
+                    // Реальні CDN відповідають 206 із Content-Range на Range-запити.
                     val range = request.getHeader("Range")!!
                     val (from, to) = range.removePrefix("bytes=").split("-").map { it.toInt() }
-                    MockResponse().setBody(okio.Buffer().write(full.copyOfRange(from, to + 1)))
+                    MockResponse()
+                        .setResponseCode(206)
+                        .addHeader("Content-Range", "bytes $from-$to/${full.size}")
+                        .setBody(okio.Buffer().write(full.copyOfRange(from, to + 1)))
                 }
                 else -> MockResponse().setResponseCode(404)
             }

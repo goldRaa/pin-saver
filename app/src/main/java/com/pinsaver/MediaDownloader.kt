@@ -233,8 +233,18 @@ class MediaDownloader(private val client: OkHttpClient) {
                 }
                 source.inputStream().use { it.copyTo(out, 1 shl 16) }
             } else {
-                // Some CDNs ignore Range and return the complete resource (200).
-                // Slice it locally rather than writing the wrong bytes or failing needlessly.
+                // Можливі два види відповіді без 206:
+                // 1) сервер проігнорував Range і віддав весь ресурс → ріжемо локально;
+                // 2) сервер віддав саме запрошений шматок, але без Content-Range →
+                //    тоді Content-Length дорівнює довжині запиту, копіюємо як є.
+                val contentLength = body.contentLength()
+                if (contentLength > 0 && contentLength == range.length) {
+                    return source.inputStream().use { it.copyTo(out, 1 shl 16) }.also {
+                        if (it != range.length) {
+                            throw IOException("Range: очікували ${range.length} байтів, отримали $it")
+                        }
+                    }
+                }
                 try {
                     source.skip(range.offset)
                 } catch (e: java.io.EOFException) {
