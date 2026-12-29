@@ -6,7 +6,20 @@ package com.pinsaver
  */
 object HlsPlaylist {
 
-    data class Variant(val url: String, val bandwidth: Long, val height: Int)
+    data class Variant(
+        val url: String,
+        val bandwidth: Long,
+        val qualityDimension: Int,
+        val audioGroup: String?,
+        val hasAudioCodec: Boolean,
+    )
+
+    data class AudioRendition(
+        val groupId: String,
+        val url: String,
+        val isDefault: Boolean,
+        val autoSelect: Boolean,
+    )
 
     /** `length < 0` означає «весь ресурс за цим URI». */
     data class Range(val uri: String, val offset: Long, val length: Long)
@@ -22,41 +35,56 @@ object HlsPlaylist {
     fun parseMaster(text: String, baseUrl: String): List<Variant> {
         val variants = mutableListOf<Variant>()
         var bandwidth = 0L
-        var height = 0
+        var qualityDimension = 0
+        var audioGroup: String? = null
+        var hasAudioCodec = false
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             when {
                 line.startsWith("#EXT-X-STREAM-INF:") -> {
                     val attrs = attributes(line.substringAfter(':'))
                     bandwidth = attrs["BANDWIDTH"]?.toLongOrNull() ?: 0L
-                    height = Regex("""(\d+)""")
-                        .find(attrs["RESOLUTION"].orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                    val dimensions = attrs["RESOLUTION"]?.split('x')
+                        ?.mapNotNull { it.toIntOrNull() }.orEmpty()
+                    qualityDimension = dimensions.minOrNull() ?: 0
+                    audioGroup = attrs["AUDIO"]
+                    hasAudioCodec = attrs["CODECS"]?.contains("mp4a", ignoreCase = true) == true
                 }
                 line.isNotEmpty() && !line.startsWith("#") -> {
-                    variants += Variant(resolve(baseUrl, line), bandwidth, height)
+                    variants += Variant(resolve(baseUrl, line), bandwidth, qualityDimension, audioGroup, hasAudioCodec)
                     bandwidth = 0L
-                    height = 0
+                    qualityDimension = 0
+                    audioGroup = null
+                    hasAudioCodec = false
                 }
             }
         }
         return variants
     }
 
-    /** Аудіо-дорожки master-плейлиста (`EXT-X-MEDIA:TYPE=AUDIO`). */
-    fun parseAudioRenditions(text: String, baseUrl: String): List<String> =
+    /** Аудіо-доріжки master-плейлиста, згруповані за EXT-X-MEDIA GROUP-ID. */
+    fun parseAudioRenditions(text: String, baseUrl: String): List<AudioRendition> =
         text.lineSequence()
             .map { it.trim() }
-            .filter { it.startsWith("#EXT-X-MEDIA:") && it.contains("TYPE=AUDIO") }
-            .mapNotNull { attributes(it.substringAfter(':')).get("URI")?.trim('"') }
-            .map { resolve(baseUrl, it) }
+            .filter { it.startsWith("#EXT-X-MEDIA:") }
+            .mapNotNull { line ->
+                val attrs = attributes(line.substringAfter(':'))
+                if (attrs["TYPE"] != "AUDIO") return@mapNotNull null
+                val uri = attrs["URI"] ?: return@mapNotNull null
+                val group = attrs["GROUP-ID"] ?: return@mapNotNull null
+                AudioRendition(
+                    groupId = group,
+                    url = resolve(baseUrl, uri),
+                    isDefault = attrs["DEFAULT"] == "YES",
+                    autoSelect = attrs["AUTOSELECT"] == "YES",
+                )
+            }
             .toList()
 
     fun parseMedia(text: String, baseUrl: String): Media {
         var init: Range? = null
         val segments = mutableListOf<Range>()
         var duration = 0.0
-
-        // BYTERANGE може опускати offset: тоді продовження попереднього сегмента того ж URI.
         var pendingLength: Long? = null
         var pendingOffset: Long? = null
         var lastUri: String? = null
@@ -87,8 +115,7 @@ object HlsPlaylist {
                         lastUri = uri
                         lastEnd = 0
                     } else {
-                        val offset = pendingOffset
-                            ?: if (lastUri == uri) lastEnd else 0L
+                        val offset = pendingOffset ?: if (lastUri == uri) lastEnd else 0L
                         segments += Range(uri, offset, length)
                         lastUri = uri
                         lastEnd = offset + length

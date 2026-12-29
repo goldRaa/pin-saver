@@ -22,15 +22,15 @@ sealed interface PinMedia {
 }
 
 /**
- * Метадані піна через публічний ресурс Pinterest `PinResource/get/`
- * (той самий шлях, яким користується вебверсія та yt-dlp).
+ * Fetches pin metadata through Pinterest's internal web endpoint `PinResource/get/`.
+ * The endpoint is undocumented and may change without notice.
  */
 class PinApi(
     private val client: OkHttpClient,
     private val baseUrl: String = "https://www.pinterest.com",
 ) {
 
-    fun fetch(pinId: String): PinMedia {
+    fun fetch(pinId: String, quality: Quality = Quality.BEST): PinMedia {
         val options = JSONObject()
             .put("options", JSONObject()
                 .put("field_set_key", "unauth_react_main_pin")
@@ -64,23 +64,40 @@ class PinApi(
             pin.optString("seo_title"),
         )
 
-        val formats = collectVideoLists(pin).flatMap { list -> list.keys().asSequence().map { list.getJSONObject(it) } }
+        val formats = collectVideoLists(pin)
+            .flatMap { list -> list.keys().asSequence().map { list.getJSONObject(it) } }
         if (formats.isEmpty()) return PinMedia.NotVideo
 
-        // Найкращий прогресивний MP4, якщо є; інакше HLS (якість обере master-плейлист).
-        val progressive = formats
-            .filter { !isHls(it.optString("url")) }
-            .maxByOrNull { it.optInt("height", 0) }
-        if (progressive != null) {
+        val progressive = formats.filter { !isHls(it.optString("url")) }
+        val cap = quality.capDimension
+        val eligible = if (cap == 0) progressive else progressive.filter {
+            val width = it.optInt("width", 0)
+            val height = it.optInt("height", 0)
+            val qualityDimension = minOf(width, height)
+            qualityDimension in 1..cap
+        }
+        val selectedProgressive = eligible.maxByOrNull {
+            minOf(it.optInt("width", 0), it.optInt("height", 0))
+        }
+
+        // If no progressive file satisfies the requested cap, prefer HLS because
+        // its master playlist can select a compliant rendition.
+        if (selectedProgressive != null) {
             return PinMedia.Video(
-                pinId, title, progressive.getString("url"), hls = false,
-                width = progressive.optInt("width", 0).takeIf { it > 0 },
-                height = progressive.optInt("height", 0).takeIf { it > 0 },
+                pinId, title, selectedProgressive.getString("url"), hls = false,
+                width = selectedProgressive.optInt("width", 0).takeIf { it > 0 },
+                height = selectedProgressive.optInt("height", 0).takeIf { it > 0 },
             )
         }
 
-        val hls = formats.first { isHls(it.optString("url")) }
-        return PinMedia.Video(pinId, title, hls.getString("url"), hls = true, width = null, height = null)
+        val hls = formats.firstOrNull { isHls(it.optString("url")) }
+        if (hls != null) {
+            return PinMedia.Video(pinId, title, hls.getString("url"), hls = true, width = null, height = null)
+        }
+        if (progressive.isNotEmpty()) {
+            throw IOException("Pinterest: немає progressive-відео в межах ${cap}p і HLS-версії")
+        }
+        throw IOException("Pinterest: не знайдено підтримуваний відеоформат")
     }
 
     /** `videos.video_list` піна і кожен блок у `story_pin_data` (їх може бути кілька). */

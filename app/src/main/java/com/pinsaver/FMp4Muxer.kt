@@ -36,28 +36,32 @@ class FMp4Muxer(
     }
 
     private fun mux(target: File, progress: Progress?) {
-        val muxer = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val extractors = mutableListOf(
-            TrackSource(videoFile, isVideo = true),
-            TrackSource(audioFile, isVideo = false),
-        )
+        var muxer: MediaMuxer? = null
+        val extractors = mutableListOf<TrackSource>()
+        var started = false
         try {
+            val activeMuxer = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = activeMuxer
+            extractors += TrackSource(videoFile, isVideo = true)
+            extractors += TrackSource(audioFile, isVideo = false)
+
             val tracks = extractors.filter { it.extractor != null }.map {
-            val extractor = it.extractor!!
-            val index = findTrack(extractor, it.isVideo)
-            if (index < 0) throw IllegalStateException(
-                if (it.isVideo) "у відео немає відеодоріжки" else "у аудіо немає аудіодоріжки",
-            )
-            extractor.selectTrack(index)
-            val format = extractor.getTrackFormat(index)
-            val outputIndex = muxer.addTrack(format)
-            TrackCopy(extractor, outputIndex, it.file.length())
-        }
-            muxer.start()
-            copyTracks(muxer, tracks, progress)
+                val extractor = it.extractor!!
+                val index = findTrack(extractor, it.isVideo)
+                if (index < 0) throw IllegalStateException(
+                    if (it.isVideo) "у відео немає відеодоріжки" else "у аудіо немає аудіодоріжки",
+                )
+                extractor.selectTrack(index)
+                val format = extractor.getTrackFormat(index)
+                val outputIndex = activeMuxer.addTrack(format)
+                TrackCopy(extractor, outputIndex, it.file.length())
+            }
+            activeMuxer.start()
+            started = true
+            copyTracks(activeMuxer, tracks, progress)
         } finally {
-            runCatching { muxer.stop() }
-            muxer.release()
+            if (started) runCatching { muxer?.stop() }
+            muxer?.release()
             extractors.forEach { runCatching { it.extractor?.release() } }
         }
     }
@@ -67,7 +71,7 @@ class FMp4Muxer(
         tracks: List<TrackCopy>,
         progress: Progress?,
     ) {
-        val bufferSize = 1 shl 20
+        val bufferSize = 4 shl 20
         val buffer = ByteBuffer.allocate(bufferSize)
         val info = MediaCodec.BufferInfo()
         // Очікуваний обсяг для прогресу: розміри вхідних потоків (без перекодування
@@ -117,7 +121,14 @@ class FMp4Muxer(
 
     private class TrackSource(val file: File, val isVideo: Boolean) {
         val extractor: MediaExtractor? = if (file.length() > 0) {
-            MediaExtractor().apply { setDataSource(file.absolutePath) }
+            MediaExtractor().also { source ->
+                try {
+                    source.setDataSource(file.absolutePath)
+                } catch (e: Exception) {
+                    source.release()
+                    throw e
+                }
+            }
         } else {
             null
         }

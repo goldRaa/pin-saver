@@ -1,6 +1,6 @@
 # PinSaver
 
-Крихітний Android-застосунок (~0.3 МБ APK): поділяєшся відео з Pinterest через системне «Поділитися» — PinSaver забирає файл у фоновому режимі й зберігає у галерею. Без власного UI, без трекінгу, без надлишкових дозволів.
+Крихітний Android-застосунок (~0.3 МБ APK): поділяєшся відео з Pinterest через системне «Поділитися» — PinSaver забирає файл у фоновому режимі й зберігає у галерею. Без окремого екрана завантаження, без трекінгу, з мінімальними дозволами.
 
 ## Можливості
 
@@ -32,12 +32,13 @@ $env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"
 ## Як це працює
 
 1. `ShareReceiverActivity` витягує Pinterest-посилання з тексту intent.
-2. `PinApi` запитує публічний `PinResource/get/` (той самий шлях, що й вебверсія) — `videos.video_list` або `story_pin_data.pages[].blocks[].video.video_list`.
-3. `MediaDownloader`: прямий MP4 → копіює; HLS → master → варіант → init-сегмент (`EXT-X-MAP`) + сегменти через `Range`-запити.
-4. `FMp4Muxer` зливає відео й аудіо в хронологічному порядку через `MediaExtractor`/`MediaMuxer` без перекодування.
+2. `PinApi` запитує внутрішній endpoint вебверсії Pinterest `PinResource/get/` — `videos.video_list` або `story_pin_data.pages[].blocks[].video.video_list`. Це не офіційний стабільний API.
+3. `MediaDownloader`: обирає progressive MP4 або HLS-варіант у межах якості; коректно обробляє `206 Partial Content` і CDN, які ігнорують `Range`.
+4. `FMp4Muxer` зливає окремі відео- й аудіопотоки; `Mp4TrackExtractor` формує окремі аудіо/відео MP4 без перекодування.
 5. `DownloadService` (foreground, `dataSync`) пише результат у MediaStore (`IS_PENDING`) або SAF-теку й веде історію.
 
 ## Обмеження
 
 - Тільки публічні піни (без логіна/cookies).
+- Pinterest може змінити внутрішній endpoint або формат відповіді без попередження.
 - Особисте використання; права на відео належать авторам, ToS Pinterest не передбачає масового автоматичного скачування.

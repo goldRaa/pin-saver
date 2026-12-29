@@ -5,8 +5,8 @@ import android.content.Context
 /** Що зберігати з піна. */
 enum class SaveMode { VIDEO_WITH_AUDIO, VIDEO_ONLY, AUDIO_ONLY }
 
-/** Якість HLS: максимальна висота кадру; 0 = найкраща доступна. */
-enum class Quality(val capHeight: Int) { BEST(0), P720(720), P480(480), P240(240) }
+/** Якість: максимальна коротша сторона кадру; 0 = найкраща доступна. */
+enum class Quality(val capDimension: Int) { BEST(0), P720(720), P480(480), P240(240) }
 
 data class AppSettings(
     val folderUri: String?,
