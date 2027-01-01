@@ -36,6 +36,8 @@ jobs:
           else
             echo "sdkmanager not found; using preinstalled SDK licenses"
           fi
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
       - name: Prepare signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.PINSAVER_RELEASE_STORE_FILE_BASE64 }}

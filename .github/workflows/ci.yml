@@ -43,6 +43,8 @@ jobs:
           else
             echo "sdkmanager not found; using preinstalled SDK licenses"
           fi
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --console=plain --stacktrace
       - name: Upload test reports
@@ -76,6 +78,8 @@ jobs:
           else
             echo "sdkmanager not found; using preinstalled SDK licenses"
           fi
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --console=plain --stacktrace
       - uses: actions/upload-artifact@v4
