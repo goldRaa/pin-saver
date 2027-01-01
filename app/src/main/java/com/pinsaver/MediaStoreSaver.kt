@@ -209,6 +209,7 @@ class DocumentPendingSave(
         return true
     }
 
+    @Synchronized
     override fun discard() {
         if (publishedUri != null) return
         publisher.discard(stagingUri)
