@@ -23,6 +23,9 @@ data class MediaInspection(
  * Перевірка цілісності готового медіафайлу перед додаванням у History.
  * HTTP 200 ще не означає валідний MP4 — файл має відкриватися MediaExtractor
  * і містити доріжки, потрібні для обраного режиму.
+ *
+ * [isCancelled] перевіряється до відкриття файла, між доріжками та навколо
+ * читання семплу; скасування перериває перевірку з [DownloadCancelledException].
  */
 object MediaValidator {
 
@@ -39,9 +42,15 @@ object MediaValidator {
         SaveMode.VIDEO_WITH_AUDIO -> inspection.hasVideo && inspection.videoReadable
     }
 
-    fun inspect(context: Context, uri: Uri): MediaInspection {
+    fun inspect(
+        context: Context,
+        uri: Uri,
+        isCancelled: () -> Boolean = { false },
+    ): MediaInspection {
+        if (isCancelled()) throw DownloadCancelledException()
         val extractor = MediaExtractor()
         try {
+            if (isCancelled()) throw DownloadCancelledException()
             extractor.setDataSource(context, uri, null)
             var hasVideo = false
             var hasAudio = false
@@ -51,6 +60,7 @@ object MediaValidator {
             var width: Int? = null
             var height: Int? = null
             for (i in 0 until extractor.trackCount) {
+                if (isCancelled()) throw DownloadCancelledException()
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/")) {
@@ -62,13 +72,14 @@ object MediaValidator {
                         height = format.getInteger(MediaFormat.KEY_HEIGHT)
                     }
                     if (durationUs == null) durationUs = readDurationUs(format)
-                    if (hasReadableSample(extractor, i, format)) videoReadable = true
+                    if (hasReadableSample(extractor, i, format, isCancelled)) videoReadable = true
                 } else if (mime.startsWith("audio/")) {
                     hasAudio = true
                     if (durationUs == null) durationUs = readDurationUs(format)
-                    if (hasReadableSample(extractor, i, format)) audioReadable = true
+                    if (hasReadableSample(extractor, i, format, isCancelled)) audioReadable = true
                 }
             }
+            if (isCancelled()) throw DownloadCancelledException()
             return MediaInspection(
                 hasVideo = hasVideo,
                 hasAudio = hasAudio,
@@ -78,6 +89,8 @@ object MediaValidator {
                 width = width,
                 height = height,
             )
+        } catch (e: DownloadCancelledException) {
+            throw e
         } catch (e: IOException) {
             throw IOException("файл не відкривається як медіа: ${e.message}", e)
         } finally {
@@ -85,8 +98,15 @@ object MediaValidator {
         }
     }
 
-    fun requireValid(context: Context, uri: Uri, mode: SaveMode): MediaInspection {
-        val inspection = inspect(context, uri)
+    fun requireValid(
+        context: Context,
+        uri: Uri,
+        mode: SaveMode,
+        isCancelled: () -> Boolean = { false },
+    ): MediaInspection {
+        if (isCancelled()) throw DownloadCancelledException()
+        val inspection = inspect(context, uri, isCancelled)
+        if (isCancelled()) throw DownloadCancelledException()
         if (!isAcceptable(mode, inspection)) {
             throw IOException(
                 "файл не пройшов перевірку цілісності (режим $mode, " +
@@ -103,8 +123,14 @@ object MediaValidator {
             null
         }
 
-    private fun hasReadableSample(extractor: MediaExtractor, track: Int, format: MediaFormat): Boolean {
-        return try {
+    private fun hasReadableSample(
+        extractor: MediaExtractor,
+        track: Int,
+        format: MediaFormat,
+        isCancelled: () -> Boolean,
+    ): Boolean {
+        if (isCancelled()) throw DownloadCancelledException()
+        val readable = try {
             extractor.selectTrack(track)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val size = runCatching { extractor.sampleSize }.getOrDefault(0)
@@ -119,10 +145,14 @@ object MediaValidator {
             val cap = maxOf(1 shl 20, declared).coerceAtMost(16 shl 20)
             val buffer = ByteBuffer.allocate(cap)
             extractor.readSampleData(buffer, 0) >= 0
+        } catch (e: DownloadCancelledException) {
+            throw e
         } catch (e: Exception) {
             false
         } finally {
             runCatching { extractor.unselectTrack(track) }
         }
+        if (isCancelled()) throw DownloadCancelledException()
+        return readable
     }
 }

@@ -47,6 +47,7 @@ class MediaDownloader(
         quality: Quality,
         progress: Progress,
     ): Result {
+        if (isCancelled()) throw DownloadCancelledException()
         val counting = CountingOutputStream(out)
         val mime = if (mode == SaveMode.AUDIO_ONLY) "audio/mp4" else "video/mp4"
         val format = if (mode == SaveMode.AUDIO_ONLY) "m4a" else "mp4"
@@ -80,7 +81,7 @@ class MediaDownloader(
         }
         progress.onProgress(null, source.length(), null)
         val extracted = File(workDir, if (mode == SaveMode.AUDIO_ONLY) "audio-only.m4a" else "video-only.mp4")
-        Mp4TrackExtractor.extract(source, extracted, audio = mode == SaveMode.AUDIO_ONLY)
+        Mp4TrackExtractor.extract(source, extracted, audio = mode == SaveMode.AUDIO_ONLY, isCancelled = isCancelled)
         copyFile(extracted, out, 80, 100, progress)
     }
 
@@ -152,7 +153,8 @@ class MediaDownloader(
         }
 
         if (audioMedia != null && audioBytes > 0) {
-            FMp4Muxer(videoFile, audioFile).muxTo(out) { _, written, total ->
+            if (isCancelled()) throw DownloadCancelledException()
+            FMp4Muxer(videoFile, audioFile, isCancelled).muxTo(out) { _, written, total ->
                 val percent = if (total != null && total > 0) {
                     (DOWNLOAD_BUDGET + written * (100 - DOWNLOAD_BUDGET) / total).toInt()
                         .coerceIn(DOWNLOAD_BUDGET, 100)
@@ -164,7 +166,7 @@ class MediaDownloader(
         } else if (mode == SaveMode.VIDEO_ONLY && best.hasAudioCodec) {
             progress.onProgress(null, videoBytes, null)
             val videoOnly = File(workDir, "video-only.mp4")
-            Mp4TrackExtractor.extract(videoFile, videoOnly, audio = false)
+            Mp4TrackExtractor.extract(videoFile, videoOnly, audio = false, isCancelled = isCancelled)
             copyFile(videoOnly, out, DOWNLOAD_BUDGET, 100, progress)
         } else {
             copyFile(videoFile, out, DOWNLOAD_BUDGET, 100, progress)
@@ -202,7 +204,7 @@ class MediaDownloader(
         }
         progress.onProgress(null, audioSource.length(), null)
         val audioMp4 = File(workDir, "audio-only.m4a")
-        Mp4TrackExtractor.extract(audioSource, audioMp4, audio = true)
+        Mp4TrackExtractor.extract(audioSource, audioMp4, audio = true, isCancelled = isCancelled)
         copyFile(audioMp4, out, DOWNLOAD_BUDGET, 100, progress)
     }
 

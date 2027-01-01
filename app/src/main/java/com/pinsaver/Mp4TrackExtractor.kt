@@ -7,12 +7,23 @@ import android.media.MediaMuxer
 import java.io.File
 import java.io.IOException
 
-/** Copies one encoded MP4 track into a standalone MP4/M4A container without re-encoding. */
+/**
+ * Copies one encoded MP4 track into a standalone MP4/M4A container without re-encoding.
+ * [isCancelled] перевіряється перед стартом і між семплами; при скасуванні/збої
+ * недописаний output видаляється.
+ */
 internal object Mp4TrackExtractor {
-    fun extract(input: File, output: File, audio: Boolean) {
+    fun extract(
+        input: File,
+        output: File,
+        audio: Boolean,
+        isCancelled: () -> Boolean = { false },
+    ) {
+        if (isCancelled()) throw DownloadCancelledException()
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
         var started = false
+        var completed = false
         try {
             extractor.setDataSource(input.absolutePath)
             val prefix = if (audio) "audio/" else "video/"
@@ -30,6 +41,7 @@ internal object Mp4TrackExtractor {
             val samples = SampleBuffer(SampleBuffer.initialCapacity(listOf(format)))
             val info = MediaCodec.BufferInfo()
             while (true) {
+                if (isCancelled()) throw DownloadCancelledException()
                 val size = samples.readSample(extractor)
                 if (size < 0) break
                 info.offset = 0
@@ -39,11 +51,14 @@ internal object Mp4TrackExtractor {
                 muxer.writeSampleData(outputTrack, samples.buffer, info)
                 extractor.advance()
             }
+            completed = true
         } finally {
             if (started) runCatching { muxer?.stop() }
             muxer?.release()
             extractor.release()
-            if (!started || !output.exists() || output.length() == 0L) output.delete()
+            if (!completed || !output.exists() || output.length() == 0L) {
+                runCatching { output.delete() }
+            }
         }
     }
 }

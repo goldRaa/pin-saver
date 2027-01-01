@@ -84,7 +84,7 @@ class HistoryStore(context: Context) {
         .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Усі записи, від свіжіших до старіших. */
-    fun all(): List<HistoryEntry> {
+    fun all(): List<HistoryEntry> = synchronized(lock) {
         val entries = readVersioned() ?: readLegacy() ?: return emptyList()
         return entries.sortedByDescending { it.timeMillis }
     }
@@ -106,16 +106,16 @@ class HistoryStore(context: Context) {
     }
 
     /** Додає або оновлює запис. */
-    fun add(entry: HistoryEntry) {
+    fun add(entry: HistoryEntry) = synchronized(lock) {
         val others = all().filterNot { it.pinId == entry.pinId }
         save(listOf(entry) + others)
     }
 
-    fun remove(pinId: String) {
+    fun remove(pinId: String) = synchronized(lock) {
         save(all().filterNot { it.pinId == pinId })
     }
 
-    fun clear() {
+    fun clear() = synchronized(lock) {
         prefs.edit().remove(KEY_ENTRIES_V2).remove(KEY_ENTRIES_LEGACY).apply()
     }
 
@@ -155,6 +155,11 @@ class HistoryStore(context: Context) {
     }
 
     private companion object {
+        /**
+         * Серіалізує read-modify-write історії: сервіс пише з IO-потоку, UI може
+         * видаляти/чистити одночасно; без спільного lock останній writer губив би зміни.
+         */
+        val lock = Any()
         const val PREFS = "pinsaver_history"
         const val KEY_ENTRIES_V2 = "entries_v2"
         const val KEY_ENTRIES_LEGACY = "entries"

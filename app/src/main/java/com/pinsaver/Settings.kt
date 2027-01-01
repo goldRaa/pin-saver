@@ -34,6 +34,12 @@ data class DownloadConfig(
     val wifiOnly: Boolean,
     val folderUri: String?,
     val folderName: String?,
+    /**
+     * true — користувач явно підтвердив повторне завантаження (з історії/діалогу):
+     * перевірка «вже є в історії» не блокує задачу. Дедуплікація серед активних
+     * завдань працює завжди, незалежно від цього прапорця.
+     */
+    val force: Boolean = false,
 ) {
     fun writeTo(intent: Intent) {
         intent.putExtra(EXTRA_QUALITY, quality.name)
@@ -41,6 +47,7 @@ data class DownloadConfig(
         intent.putExtra(EXTRA_WIFI_ONLY, wifiOnly)
         intent.putExtra(EXTRA_FOLDER_URI, folderUri)
         intent.putExtra(EXTRA_FOLDER_NAME, folderName)
+        intent.putExtra(EXTRA_FORCE, force)
     }
 
     companion object {
@@ -49,18 +56,21 @@ data class DownloadConfig(
         const val EXTRA_WIFI_ONLY = "job_wifi_only"
         const val EXTRA_FOLDER_URI = "job_folder_uri"
         const val EXTRA_FOLDER_NAME = "job_folder_name"
+        const val EXTRA_FORCE = "job_force"
 
         /** Знімок поточних налаштувань із можливим разовим перекриттям якості/режиму. */
         fun from(
             settings: AppSettings,
             quality: Quality = settings.quality,
             mode: SaveMode = settings.mode,
+            force: Boolean = false,
         ): DownloadConfig = DownloadConfig(
             quality = quality,
             mode = mode,
             wifiOnly = settings.wifiOnly,
             folderUri = settings.folderUri,
             folderName = settings.folderName,
+            force = force,
         )
 
         fun readFrom(intent: Intent): DownloadConfig = DownloadConfig(
@@ -71,6 +81,7 @@ data class DownloadConfig(
             wifiOnly = intent.getBooleanExtra(EXTRA_WIFI_ONLY, false),
             folderUri = intent.getStringExtra(EXTRA_FOLDER_URI),
             folderName = intent.getStringExtra(EXTRA_FOLDER_NAME),
+            force = intent.getBooleanExtra(EXTRA_FORCE, false),
         )
     }
 }

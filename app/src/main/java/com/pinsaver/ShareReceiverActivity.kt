@@ -79,10 +79,29 @@ class ShareReceiverActivity : ComponentActivity() {
 
     private fun continueWithUrls(urls: List<String>) {
         if (urls.size > 1) {
-            showBatchDialog(urls)
+            prepareBatch(urls)
             return
         }
         continueWithUrl(urls[0])
+    }
+
+    /**
+     * Пакетний розбір через ту саму [DownloadPipeline], що й для одиночного
+     * посилання: короткі `pin.it` розкриваються, дублікати за Pin ID
+     * згортаються, некоректні елементи відкидаються незалежно від решти.
+     */
+    private fun prepareBatch(urls: List<String>) {
+        uiScope.launch {
+            val plan = withContext(Dispatchers.IO) { DownloadPipeline.planBatch(client, urls) }
+            if (isFinishing || isDestroyed) return@launch
+            if (plan.targets.isEmpty()) {
+                toast(getString(R.string.toast_bad_link))
+                finish()
+                return@launch
+            }
+            if (plan.invalid.isNotEmpty()) toast(getString(R.string.toast_bad_link))
+            showBatchDialog(plan.targets.map { it.canonicalUrl })
+        }
     }
 
     /** Пакетне збереження: кілька посилань в одному Share Intent стають у чергу. */
@@ -92,6 +111,8 @@ class ShareReceiverActivity : ComponentActivity() {
             .setMessage(getString(R.string.batch_message, urls.size))
             .setNegativeButton(R.string.dialog_cancel) { _, _ -> finish() }
             .setPositiveButton(R.string.dialog_download) { _, _ ->
+                // Кожне завдання проходить повну перевірку в сервісі (у т.ч.
+                // «вже є в історії» та in-flight дедуплікацію за Pin ID).
                 val config = DownloadConfig.from(SettingsStore.get(this))
                 urls.forEach { DownloadService.start(this, it, config) }
                 finish()
@@ -100,52 +121,35 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     private fun continueWithUrl(url: String) {
-        if (PinLinkParser.isShortLink(url) && PinLinkParser.pinIdFrom(url) == null) {
-            // Короткий pin.it: спершу розкриваємо до /pin/<id>/, щоб дубль-детект
-            // працював за ідентифікатором піна, а не за формою URL.
-            resolveAndContinue(url)
-            return
-        }
-        onResolvedUrl(url)
-    }
-
-    private fun resolveAndContinue(shortUrl: String) {
         uiScope.launch {
-            val resolved = withContext(Dispatchers.IO) {
-                runCatching { LinkResolver.resolve(client, shortUrl) }.getOrDefault(shortUrl)
+            val pin = withContext(Dispatchers.IO) {
+                runCatching { DownloadPipeline.resolvePin(client, url) }.getOrNull()
             }
             if (isFinishing || isDestroyed) return@launch
-            onResolvedUrl(resolved)
+            if (pin == null) {
+                toast(getString(R.string.toast_bad_link))
+                finish()
+                return@launch
+            }
+            onResolvedPin(pin)
         }
     }
 
-    private fun onResolvedUrl(url: String) {
+    private fun onResolvedPin(pin: ResolvedPin) {
         if (isFinishing || isDestroyed) return
-        val pinId = PinLinkParser.pinIdFrom(url)
-        if (pinId == null && !PinLinkParser.isShortLink(url)) {
-            toast(getString(R.string.toast_bad_link))
-            finish()
-            return
-        }
-        if (PinLinkParser.isShortLink(url)) {
-            // Не вдалося розкрити — сервіс спробує ще раз самостійно.
-            startWithConfig(url, DownloadConfig.from(SettingsStore.get(this)))
-            finish()
-            return
-        }
         // Дубль-детект лише за ЖИВИМ файлом: запис для видаленого файла
         // прибирається, щоб повторне завантаження не блокувалось.
-        val existing = pinId?.let { id ->
-            HistoryStore(this).findDownloaded(id) { uri -> SavedFiles.isAvailable(this, uri) }
+        val existing = HistoryStore(this).findDownloaded(pin.pinId) { uri ->
+            SavedFiles.isAvailable(this, uri)
         }
         if (existing != null) {
-            showDuplicateDialog(url, existing)
+            showDuplicateDialog(pin.canonicalUrl, existing)
             return
         }
         if (SettingsStore.get(this).confirm) {
-            showConfirmDialog(url)
+            showConfirmDialog(pin.canonicalUrl)
         } else {
-            startWithConfig(url, DownloadConfig.from(SettingsStore.get(this)))
+            startWithConfig(pin.canonicalUrl, DownloadConfig.from(SettingsStore.get(this)))
             finish()
         }
     }
@@ -161,7 +165,8 @@ class ShareReceiverActivity : ComponentActivity() {
             .setMessage(getString(R.string.dup_message, entry.title.ifBlank { entry.pinId }))
             .setNeutralButton(R.string.dialog_cancel) { _, _ -> finish() }
             .setNegativeButton(R.string.dup_download) { _, _ ->
-                startWithConfig(url, DownloadConfig.from(SettingsStore.get(this)))
+                // Явне «завантажити знову»: перевірка історії в сервісі не блокує.
+                startWithConfig(url, DownloadConfig.from(SettingsStore.get(this), force = true))
                 finish()
             }
             .setPositiveButton(R.string.dup_open) { _, _ ->

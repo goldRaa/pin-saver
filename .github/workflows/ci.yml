@@ -9,6 +9,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # JDK однаковий для обох job'ів; Android SDK — передвстановлений на runner'ах
+  # GitHub (ubuntu-latest), НЕ через android-actions/setup-android@v3: той
+  # намагається встановити пакет `tools`, якого більше немає в SDK-репозиторії
+  # (через це попередній CI падав до Gradle). Відсутні компоненти SDK
+  # (наприклад platforms;android-37.1) AGP довантажує сам після ліцензій.
+  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx2g
+
 jobs:
   unit-tests:
     name: Unit tests
@@ -19,9 +27,31 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+          cache: gradle
+      - name: Android SDK info & accept licenses
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls "${ANDROID_HOME}/platforms" || true
+          ls "${ANDROID_HOME}/build-tools" || true
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            (yes || true) | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          else
+            echo "sdkmanager not found; using preinstalled SDK licenses"
+          fi
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --console=plain
+        run: ./gradlew :app:testDebugUnitTest --console=plain --stacktrace
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
 
   debug-build:
     name: Debug build
@@ -32,9 +62,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+          cache: gradle
+      - name: Android SDK info & accept licenses
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            (yes || true) | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          else
+            echo "sdkmanager not found; using preinstalled SDK licenses"
+          fi
       - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --console=plain
+        run: ./gradlew :app:assembleDebug --console=plain --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: pinsaver-debug-apk

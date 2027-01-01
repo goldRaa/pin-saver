@@ -13,10 +13,15 @@ import java.io.OutputStream
  * Використовує лише системні API Android: [MediaExtractor] читає обидва потоки,
  * [MediaMuxer] пише один MP4. Тимчасовий файл потрібен, бо MediaMuxer пише у
  * FileDescriptor/шлях, а не в довільний OutputStream.
+ *
+ * [isCancelled] перевіряється на кожній ітерації копіювання семплів і під час
+ * копіювання результату в output: native-виклики не перериваються примусово,
+ * але між семплами робота зупиняється і ресурси закриваються у finally.
  */
 class FMp4Muxer(
     private val videoFile: File,
     private val audioFile: File,
+    private val isCancelled: () -> Boolean = { false },
 ) {
 
     /** Колбек прогресу мукса: [percent] рахується від загального обсягу вхідних потоків. */
@@ -25,12 +30,22 @@ class FMp4Muxer(
     }
 
     fun muxTo(out: OutputStream, progress: Progress? = null) {
+        if (isCancelled()) throw DownloadCancelledException()
         val muxed = File(videoFile.parentFile, "muxed.mp4")
         try {
             mux(muxed, progress)
-            muxed.inputStream().buffered(1 shl 16).use { it.copyTo(out, 1 shl 16) }
+            if (isCancelled()) throw DownloadCancelledException()
+            muxed.inputStream().buffered(1 shl 16).use { input ->
+                val buffer = ByteArray(1 shl 16)
+                while (true) {
+                    if (isCancelled()) throw DownloadCancelledException()
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    out.write(buffer, 0, read)
+                }
+            }
         } finally {
-            muxed.delete()
+            runCatching { muxed.delete() }
         }
     }
 
@@ -39,6 +54,7 @@ class FMp4Muxer(
         val extractors = mutableListOf<TrackSource>()
         var started = false
         try {
+            if (isCancelled()) throw DownloadCancelledException()
             val activeMuxer = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = activeMuxer
             extractors += TrackSource(videoFile, isVideo = true)
@@ -80,6 +96,7 @@ class FMp4Muxer(
         // MediaMuxer вимагає хронологічний порядок запису між доріжками,
         // тому беремо найраніший семпл серед усіх активних джерел.
         while (true) {
+            if (isCancelled()) throw DownloadCancelledException()
             val next = tracks.filter { !it.done }.minByOrNull { it.extractor.sampleTime } ?: break
             val extractor = next.extractor
             val time = extractor.sampleTime

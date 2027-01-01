@@ -73,4 +73,78 @@ class TempFilesTest {
         assertFalse(a.exists())
         assertTrue(b.exists())
     }
+
+    private fun makeOld(dir: File) {
+        val time = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
+        dir.walkTopDown().forEach { it.setLastModified(time) }
+    }
+
+    @Test
+    fun `active work dir is never deleted by cleanup even with zero age`() {
+        val active = TempFiles.createWorkDir(cacheDir)
+        File(active, "part.bin").writeBytes(ByteArray(10))
+        makeOld(active)
+        assertTrue(TempFiles.isActive(active))
+
+        val stale = makeDir("download-stale", 2 * 60 * 60 * 1000L)
+        val removed = TempFiles.cleanupStale(cacheDir, maxAgeMs = 0L)
+
+        assertEquals(1, removed)
+        assertTrue("активна директорія захищена попри старий mtime", active.exists())
+        assertFalse(stale.exists())
+    }
+
+    @Test
+    fun `settings style cleanup keeps active stale dir and removes crashed leftovers`() {
+        val active = TempFiles.createWorkDir(cacheDir)
+        File(active, "part.bin").writeBytes(ByteArray(10))
+        makeOld(active)
+        // Наслідок падіння процесу: директорія не зареєстрована, але свіжа.
+        val crashed = makeDir("download-crashed", 0)
+
+        // Екран налаштувань викликає cleanupStale зі стандартним віком (1 год).
+        assertEquals(0, TempFiles.cleanupStale(cacheDir))
+        assertTrue(active.exists())
+        assertTrue("свіжа осиротіла директорія не видаляється за віком", crashed.exists())
+
+        // Startup-прибирання після перезапуску процесу прибирає все незареєстроване.
+        TempFiles.releaseWorkDir(active)
+        assertEquals(1, TempFiles.cleanupStale(cacheDir, maxAgeMs = 0L))
+        assertFalse(active.exists())
+        assertFalse(crashed.exists())
+    }
+
+    @Test
+    fun `released work dir is unregistered and removed immediately`() {
+        val dir = TempFiles.createWorkDir(cacheDir)
+        File(dir, "x.bin").writeBytes(ByteArray(5))
+        assertTrue(dir.exists())
+        TempFiles.releaseWorkDir(dir)
+        assertFalse(dir.exists())
+        assertFalse(TempFiles.isActive(dir))
+        assertEquals(0L, TempFiles.totalSizeBytes(cacheDir))
+    }
+
+    @Test
+    fun `concurrent cleanup and finish never throws and leaves no active dirs`() {
+        val dirs = (1..8).map { TempFiles.createWorkDir(cacheDir) }
+        dirs.forEach { dir ->
+            File(dir, "part.bin").writeBytes(ByteArray(10))
+            makeOld(dir)
+        }
+        val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val cleaner = Thread {
+            repeat(200) {
+                runCatching { TempFiles.cleanupStale(cacheDir, maxAgeMs = 0L) }
+                    .onFailure { errors += it }
+            }
+        }
+        cleaner.start()
+        // Поки cleaner крутиться, завершуємо завдання одне за одним.
+        dirs.forEach { TempFiles.releaseWorkDir(it) }
+        cleaner.join(10_000)
+        assertTrue(errors.toString(), errors.isEmpty())
+        dirs.forEach { assertFalse(it.exists()) }
+        assertEquals(0L, TempFiles.totalSizeBytes(cacheDir))
+    }
 }

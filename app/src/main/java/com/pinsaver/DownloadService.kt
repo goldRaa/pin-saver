@@ -24,15 +24,18 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
-import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -40,19 +43,22 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground-сервіс, що качає відео у фоні й показує прогрес у нотифікації.
- * Параметри кожного завдання приходять незмінним [DownloadConfig] через Intent;
- * глобальні налаштування під час виконання не перечитуються.
+ *
+ * Один воркер виконує завдання по одному в FIFO-порядку ([processQueue]).
+ * Параметри кожного завдання приходять незмінним [DownloadConfig] через Intent.
+ * Скасування — через корутину завдання (Job) + перевірки в блокуючих циклах;
+ * точка commit ([JobRegistry.tryCommit]) відокремлює «скасовано» від «опубліковано».
  */
 class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val downloadMutex = Mutex()
-    private val activeRequests = AtomicInteger(0)
-    private val requestLock = Any()
     private val registry = JobRegistry()
-    private val activeWorkDirs: MutableSet<File> = Collections.synchronizedSet(HashSet())
-    private val resultIdSeq = AtomicInteger(0)
+    private val wakeUps = Channel<Unit>(Channel.CONFLATED)
+    private val requestLock = Any()
+    private var worker: Job? = null
+    private var isForeground = false
     @Volatile private var lastStartId = 0
+    private val resultIdSeq = AtomicInteger(0)
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -64,52 +70,63 @@ class DownloadService : Service() {
         super.onCreate()
         // Після аварійного завершення процесу в cacheDir могли лишитись
         // недописані download-* директорії. Активних завдань у новому
-        // екземплярі сервісу ще немає, тому прибираємо всі старі.
-        TempFiles.cleanupStale(cacheDir, maxAgeMs = 0L, exclude = activeWorkDirs.toSet())
+        // екземплярі сервісу ще немає, тому прибираємо всі залишки.
+        TempFiles.cleanupStale(cacheDir, maxAgeMs = 0L)
+        ensureWorker()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        lastStartId = startId
         if (intent?.action == ACTION_CANCEL) {
-            intent.getStringExtra(EXTRA_JOB_ID)?.let { jobId ->
-                if (registry.cancel(jobId) && registry.activeJobId() == jobId) {
-                    // Активне завантаження читає мережу синхронно — перериваємо виклики;
-                    // downloader побачить registry.isCancelled і завершиться як скасоване.
-                    client.dispatcher.cancelAll()
+            synchronized(requestLock) {
+                lastStartId = startId
+                val jobId = intent.getStringExtra(EXTRA_JOB_ID)
+                if (jobId != null) {
+                    val wasActive = registry.activeJobId() == jobId
+                    // registry.cancel викликає хук корутини завдання; після commit — no-op.
+                    if (registry.cancel(jobId) && wasActive) {
+                        // Перериваємо активні синхронні HTTP-виклики; downloader побачить
+                        // скасування на наступній перевірці isCancelled.
+                        client.dispatcher.cancelAll()
+                    }
                 }
+                maybeStopLocked()
             }
-            if (activeRequests.get() == 0) stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        val pinUrl = intent?.getStringExtra(EXTRA_PIN_URL)
-        if (pinUrl == null || intent == null) {
-            stopSelf(startId)
+        val startIntent = intent
+        val pinUrl = startIntent?.getStringExtra(EXTRA_PIN_URL)
+        if (startIntent == null || pinUrl == null) {
+            synchronized(requestLock) {
+                lastStartId = startId
+                maybeStopLocked()
+            }
             return START_NOT_STICKY
         }
-        val config = DownloadConfig.readFrom(intent)
-        val jobId = intent.getStringExtra(EXTRA_JOB_ID) ?: UUID.randomUUID().toString()
+        val config = DownloadConfig.readFrom(startIntent)
+        val jobId = startIntent.getStringExtra(EXTRA_JOB_ID) ?: UUID.randomUUID().toString()
 
         var rejected: JobRegistry.AddResult? = null
         synchronized(requestLock) {
-            val outcome = registry.add(jobId, pinUrl)
+            lastStartId = startId
+            val outcome = registry.add(jobId, pinUrl, config)
             if (outcome == JobRegistry.AddResult.ADDED) {
-                activeRequests.incrementAndGet()
-                if (activeRequests.get() == 1) {
+                ensureChannel()
+                if (!isForeground) {
                     startForegroundWithNotification()
-                } else {
-                    ensureChannel()
+                    isForeground = true
                 }
+                wakeUps.trySend(Unit)
             } else {
                 rejected = outcome
-                if (activeRequests.get() == 0) {
+                if (registry.pendingCount() == 0 && !isForeground) {
                     // Контракт startForegroundService: навіть відхилений запит має
                     // виконати startForeground, інакше система вб'є сервіс.
                     startForegroundWithNotification()
                     stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf(startId)
+                    stopSelfResult(startId)
                 }
             }
         }
@@ -123,24 +140,7 @@ class DownloadService : Service() {
             toast(message)
             return START_NOT_STICKY
         }
-
-        scope.launch {
-            try {
-                downloadMutex.withLock {
-                    if (registry.isCancelled(jobId)) return@withLock
-                    registry.markRunning(jobId)
-                    runDownload(jobId, pinUrl, config)
-                }
-            } finally {
-                registry.finish(jobId)
-                synchronized(requestLock) {
-                    if (activeRequests.decrementAndGet() == 0) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf(lastStartId)
-                    }
-                }
-            }
-        }
+        ensureWorker()
         return START_NOT_STICKY
     }
 
@@ -150,21 +150,67 @@ class DownloadService : Service() {
         super.onDestroy()
     }
 
-    private fun isUnmeteredNetwork(): Boolean {
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    // ---- Черга ----
+
+    private fun ensureWorker() {
+        synchronized(requestLock) {
+            if (worker?.isActive == true) return
+            worker = scope.launch {
+                processQueue(
+                    registry = registry,
+                    wakeUps = wakeUps,
+                    runJob = { job -> runDownload(job.jobId, job.url, job.config) },
+                    onIdle = { maybeStop() },
+                )
+            }
+        }
     }
 
-    private data class Saved(
-        val uri: Uri,
-        val sizeBytes: Long,
-        val inspection: MediaInspection,
-    )
+    /** Зупиняє foreground-режим і сервіс, якщо черга порожня. */
+    private fun maybeStop() {
+        synchronized(requestLock) { maybeStopLocked() }
+    }
+
+    /**
+     * Викликається лише під [requestLock]: [lastStartId] і стан черги
+     * змінюються атомарно, тож [stopSelfResult] зі старим startId не зупинить
+     * сервіс, якщо вже прийшов новий запит (rapid share intents не губляться).
+     */
+    private fun maybeStopLocked() {
+        if (registry.pendingCount() != 0) return
+        if (isForeground) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isForeground = false
+        }
+        stopSelfResult(lastStartId)
+    }
+
+    // ---- Мережа ----
+
+    private fun networkAllows(unmeteredOnly: Boolean): Boolean {
+        if (!unmeteredOnly) return true
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork
+        val caps = network?.let { cm.getNetworkCapabilities(it) }
+        return NetworkPolicy.allowsDownload(
+            unmeteredOnly = true,
+            hasActiveNetwork = network != null && caps != null,
+            isUnmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true,
+        )
+    }
+
+    // ---- Виконання завдання ----
+
+    private fun ensureNotCancelled(isCancelled: () -> Boolean) {
+        if (isCancelled()) throw DownloadCancelledException()
+    }
 
     private suspend fun runDownload(jobId: String, pinUrl: String, config: DownloadConfig) {
+        val coroutine = currentCoroutineContext()[Job]
+        val isCancelled = { registry.isCancelled(jobId) || coroutine?.isActive == false }
         var workDir: File? = null
+        var pending: PendingSave? = null
+        var published = false
         var mediaTitle: String? = null
         var stage = "prepare"
         try {
@@ -174,19 +220,53 @@ class DownloadService : Service() {
                 text = getString(R.string.notif_preparing),
                 indeterminate = true,
             )
-            if (config.wifiOnly && !isUnmeteredNetwork()) {
+            ensureNotCancelled(isCancelled)
+
+            if (!networkAllows(config.wifiOnly)) {
                 notifyDone(getString(R.string.toast_wifi_only), null, null)
                 return
             }
 
+            // 1) Валідація + нормалізація + резолв коротких посилань.
             stage = "resolve"
-            val resolvedUrl = LinkResolver.resolve(client, pinUrl, isCancelled = { registry.isCancelled(jobId) })
-            val pinId = PinLinkParser.pinIdFrom(resolvedUrl)
-                ?: throw IOException("немає id піна в $resolvedUrl")
-            if (registry.isCancelled(jobId)) throw DownloadCancelledException()
+            val target = DownloadPipeline.resolvePin(client, pinUrl, isCancelled)
+            ensureNotCancelled(isCancelled)
+
+            // 2) Єдина ідентичність: Pin ID (а не сирий URL). Пізніші дублікати знімаються.
+            when (val claim = registry.claimPinId(jobId, target.pinId)) {
+                is JobRegistry.PinClaim.Cancelled -> throw DownloadCancelledException()
+                is JobRegistry.PinClaim.Duplicate -> {
+                    notifyDone(getString(R.string.toast_already_queued), target.canonicalUrl, null)
+                    return
+                }
+                is JobRegistry.PinClaim.Accepted -> {
+                    claim.droppedJobIds.forEach { dropped ->
+                        if (dropped != jobId) {
+                            notifyDone(getString(R.string.toast_already_queued), null, null)
+                        }
+                    }
+                }
+            }
+
+            // 3) Історія за Pin ID (живий файл). Явне «завантажити знову» (force) обходить.
+            if (!config.force) {
+                val existing = HistoryStore(this).findDownloaded(target.pinId) { uri ->
+                    SavedFiles.isAvailable(this, uri)
+                }
+                if (existing != null) {
+                    notifyDone(
+                        getString(R.string.dup_title),
+                        existing.title.ifBlank { target.canonicalUrl },
+                        Uri.parse(existing.uri),
+                    )
+                    return
+                }
+            }
+            ensureNotCancelled(isCancelled)
 
             stage = "api"
-            val media = PinApi(client).fetch(pinId, config.quality)
+            val media = PinApi(client).fetch(target.pinId, config.quality)
+            ensureNotCancelled(isCancelled)
             if (media !is PinMedia.Video) {
                 notifyDone(getString(R.string.toast_not_video), null, null)
                 return
@@ -194,61 +274,81 @@ class DownloadService : Service() {
             mediaTitle = media.title.ifBlank { getString(R.string.notif_downloading) }
 
             stage = "download"
-            val dir = File(cacheDir, "${TempFiles.DOWNLOAD_PREFIX}${UUID.randomUUID()}").apply { mkdirs() }
+            val dir = TempFiles.createWorkDir(cacheDir)
             workDir = dir
-            activeWorkDirs.add(dir)
             val audioOnly = config.mode == SaveMode.AUDIO_ONLY
             val fileName = buildFileName(media, audioOnly)
-            val downloader = MediaDownloader(client, isCancelled = { registry.isCancelled(jobId) })
+            val downloader = MediaDownloader(client, isCancelled = isCancelled)
             val tracker = ProgressTracker()
             val throttled = MediaDownloader.Progress { percent, written, total ->
                 val update = tracker.update(percent, written, total) ?: return@Progress
                 notifyProgress(
                     jobId = jobId,
-                    title = mediaTitle ?: getString(R.string.notif_downloading),
+                    title = mediaTitle,
                     text = update.text,
                     percent = update.percent,
                     indeterminate = update.percent == null,
                 )
             }
-            stage = if (config.folderUri != null) "save-saf" else "save-mediastore"
-            val saved = if (config.folderUri != null) {
-                saveToFolder(config, media, fileName, audioOnly, downloader, dir, throttled)
-            } else {
-                saveToMediaStore(config, media, fileName, audioOnly, downloader, dir, throttled)
-            }
 
-            stage = "history"
-            HistoryStore(this).add(
-                HistoryEntry(
-                    pinId = media.pinId,
-                    title = media.title,
-                    fileName = fileName,
-                    uri = saved.uri.toString(),
-                    timeMillis = System.currentTimeMillis(),
-                    mode = config.mode,
-                    sizeBytes = saved.sizeBytes,
-                    durationMs = saved.inspection.durationUs?.let { it / 1000L } ?: 0L,
-                    width = saved.inspection.width ?: 0,
-                    height = saved.inspection.height ?: 0,
-                    sourceUrl = PinLinkParser.canonicalPinUrl(media.pinId),
-                ),
-            )
-            notifyDone(getString(R.string.notif_done), media.title, saved.uri)
-            toast(getString(R.string.toast_saved))
+            // 4) Пишемо у ПРИВАТНИЙ (ще не опублікований) стан і перевіряємо цілісність.
+            stage = if (config.folderUri != null) "save-saf" else "save-mediastore"
+            val newPending = if (config.folderUri != null) {
+                saveToFolder(config, media, fileName, audioOnly, downloader, dir, throttled, isCancelled)
+            } else {
+                saveToMediaStore(config, media, fileName, audioOnly, downloader, dir, throttled, isCancelled)
+            }
+            pending = newPending
+            ensureNotCancelled(isCancelled)
+
+            // 5) Точка commit: взаємовиключна з cancel(). Після неї скасування неможливе.
+            stage = "commit"
+            if (!registry.tryCommit(jobId)) throw DownloadCancelledException()
+
+            withContext(NonCancellable) {
+                if (!newPending.publish()) {
+                    newPending.discard()
+                    throw IOException("не вдалося опублікувати файл")
+                }
+                published = true
+                runCatching {
+                    HistoryStore(this@DownloadService).add(
+                        HistoryEntry(
+                            pinId = media.pinId,
+                            title = media.title,
+                            fileName = fileName,
+                            uri = newPending.uri.toString(),
+                            timeMillis = System.currentTimeMillis(),
+                            mode = config.mode,
+                            sizeBytes = newPending.sizeBytes,
+                            durationMs = newPending.inspection.durationUs?.let { it / 1000L } ?: 0L,
+                            width = newPending.inspection.width ?: 0,
+                            height = newPending.inspection.height ?: 0,
+                            sourceUrl = PinLinkParser.canonicalPinUrl(media.pinId),
+                        ),
+                    )
+                }.onFailure { e ->
+                    Diagnostics.record(this@DownloadService, "history", e, "${config.mode.name}/${config.quality.name}")
+                }
+                notifyDone(getString(R.string.notif_done), media.title, newPending.uri)
+                toast(getString(R.string.toast_saved))
+            }
         } catch (e: DownloadCancelledException) {
-            notifyDone(getString(R.string.notif_cancelled), mediaTitle, null)
+            if (!published) notifyDone(getString(R.string.notif_cancelled), mediaTitle, null)
         } catch (e: CancellationException) {
+            if (!published) notifyDone(getString(R.string.notif_cancelled), mediaTitle, null)
             throw e
         } catch (e: Exception) {
-            Diagnostics.record(this, stage, e, "${config.mode.name}/${config.quality.name}")
-            notifyDone(getString(R.string.notif_failed), e.message ?: e.javaClass.simpleName, null)
-            toast(getString(R.string.toast_failed, e.message ?: e.javaClass.simpleName))
-        } finally {
-            workDir?.let {
-                activeWorkDirs.remove(it)
-                runCatching { it.deleteRecursively() }
+            if (!published && isCancelled()) {
+                notifyDone(getString(R.string.notif_cancelled), mediaTitle, null)
+            } else {
+                Diagnostics.record(this, stage, e, "${config.mode.name}/${config.quality.name}")
+                notifyDone(getString(R.string.notif_failed), e.message ?: e.javaClass.simpleName, null)
+                toast(getString(R.string.toast_failed, e.message ?: e.javaClass.simpleName))
             }
+        } finally {
+            if (!published) runCatching { pending?.discard() }
+            workDir?.let { TempFiles.releaseWorkDir(it) }
         }
     }
 
@@ -262,7 +362,7 @@ class DownloadService : Service() {
         return if (audioOnly) "$base.m4a" else "$base.mp4"
     }
 
-    /** Збереження в SAF-теку, обирану користувачем. */
+    /** Збереження в SAF-теку, обрану користувачем. */
     private fun saveToFolder(
         config: DownloadConfig,
         media: PinMedia.Video,
@@ -271,7 +371,8 @@ class DownloadService : Service() {
         downloader: MediaDownloader,
         workDir: File,
         progress: MediaDownloader.Progress,
-    ): Saved {
+        isCancelled: () -> Boolean,
+    ): PendingSave {
         val folderUri = config.folderUri ?: throw IOException("теку для збереження не вибрано")
         val mime = if (audioOnly) "audio/mp4" else "video/mp4"
         val treeUri = Uri.parse(folderUri)
@@ -288,10 +389,12 @@ class DownloadService : Service() {
             } ?: throw IOException("не вдалося відкрити $docUri")
             val download = result ?: throw IOException("завантаження не повернуло результат")
             if (download.bytesWritten <= 0) throw IOException("записано 0 байтів")
-            val inspection = MediaValidator.requireValid(this, docUri, config.mode)
+            if (isCancelled()) throw DownloadCancelledException()
+            val inspection = MediaValidator.requireValid(this, docUri, config.mode, isCancelled)
+            if (isCancelled()) throw DownloadCancelledException()
             val size = SavedFiles.querySize(this, docUri)?.takeIf { it > 0 } ?: download.bytesWritten
-            return Saved(docUri, size, inspection)
-        } catch (e: Exception) {
+            return DocumentPendingSave(this, docUri, size, inspection)
+        } catch (e: Throwable) {
             runCatching { DocumentsContract.deleteDocument(contentResolver, docUri) }
             throw e
         }
@@ -300,6 +403,7 @@ class DownloadService : Service() {
     /**
      * Пише в `Movies/PinSaver` (аудіо — `Music/PinSaver`) через MediaStore.
      * API 29+ — без дозволів; на 26–28 потрібен WRITE_EXTERNAL_STORAGE.
+     * Файл лишається IS_PENDING=1 до [PendingSave.publish].
      */
     private fun saveToMediaStore(
         config: DownloadConfig,
@@ -309,7 +413,8 @@ class DownloadService : Service() {
         downloader: MediaDownloader,
         workDir: File,
         progress: MediaDownloader.Progress,
-    ): Saved {
+        isCancelled: () -> Boolean,
+    ): PendingSave {
         val resolver = contentResolver
         val directory = if (audioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
         val mime = if (audioOnly) "audio/mp4" else "video/mp4"
@@ -329,7 +434,6 @@ class DownloadService : Service() {
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "$directory/PinSaver")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
             } else {
                 val folder = File(Environment.getExternalStoragePublicDirectory(directory), "PinSaver")
                 if (!folder.exists() && !folder.mkdirs()) {
@@ -338,28 +442,15 @@ class DownloadService : Service() {
                 put(MediaStore.MediaColumns.DATA, File(folder, fileName).absolutePath)
             }
         }
-        val uri = resolver.insert(collection, values) ?: throw IOException("MediaStore відмовив")
-        try {
-            var result: MediaDownloader.Result? = null
-            resolver.openOutputStream(uri)?.use { out ->
-                result = downloader.download(media, workDir, out, config.mode, config.quality, progress)
-            } ?: throw IOException("не вдалося відкрити $uri")
-            val download = result ?: throw IOException("завантаження не повернуло результат")
-            if (download.bytesWritten <= 0) throw IOException("записано 0 байтів")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                resolver.update(
-                    uri,
-                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                    null,
-                    null,
-                )
-            }
-            val inspection = MediaValidator.requireValid(this, uri, config.mode)
-            val size = SavedFiles.querySize(this, uri)?.takeIf { it > 0 } ?: download.bytesWritten
-            return Saved(uri, size, inspection)
-        } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            throw e
+        val saver = MediaStoreSaver(
+            resolver = resolver,
+            collection = collection,
+            pendingSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+            querySize = { uri -> SavedFiles.querySize(this, uri) },
+            validate = { uri -> MediaValidator.requireValid(this, uri, config.mode, isCancelled) },
+        )
+        return saver.save(values, isCancelled) { out ->
+            downloader.download(media, workDir, out, config.mode, config.quality, progress)
         }
     }
 
@@ -433,8 +524,7 @@ class DownloadService : Service() {
 
     /**
      * Фінальне сповіщення. Кожне завершене завдання отримує ВЛАСНИЙ ID, тому
-     * незалежні результати (кілька Share Intent) не перезаписують один одного.
-     * Прогресову нотифікацію прибирає stopForeground/наступний job.
+     * незалежні результати не перезаписують один одного.
      */
     private fun notifyDone(title: String, text: String?, savedUri: Uri?) {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)

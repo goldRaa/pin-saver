@@ -179,7 +179,8 @@ class HistoryActivity : ComponentActivity() {
 
     private fun redownload(entry: HistoryEntry) {
         val url = entry.sourceUrl ?: PinLinkParser.canonicalPinUrl(entry.pinId)
-        DownloadService.start(this, url, DownloadConfig.from(SettingsStore.get(this)))
+        // Явне повторне завантаження з історії: обхід перевірки «вже є в історії».
+        DownloadService.start(this, url, DownloadConfig.from(SettingsStore.get(this), force = true))
         toast(getString(R.string.history_redownload_started))
     }
 
