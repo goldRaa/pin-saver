@@ -218,8 +218,9 @@ suspend fun processQueue(
                     runJob(job)
                 } catch (e: CancellationException) {
                     // Скасування окремого завдання — не скасування воркера.
-                } catch (e: Throwable) {
-                    // Помилка одного завдання не повинна зупиняти чергу.
+                } catch (e: Exception) {
+                    // Ізолюємо звичайні помилки завдання. Критичні Error не ковтаємо:
+                    // вони мають завершити воркер/процес, а не залишити сервіс у хибному стані.
                 }
             }
             registry.attachCancel(job.jobId) { handle.cancel() }

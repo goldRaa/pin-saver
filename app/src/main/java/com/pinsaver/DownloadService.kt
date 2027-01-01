@@ -189,7 +189,7 @@ class DownloadService : Service() {
 
     private fun networkAllows(unmeteredOnly: Boolean): Boolean {
         if (!unmeteredOnly) return true
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val network = cm.activeNetwork
         val caps = network?.let { cm.getNetworkCapabilities(it) }
         return NetworkPolicy.allowsDownload(

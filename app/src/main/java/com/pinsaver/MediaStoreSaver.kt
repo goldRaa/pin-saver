@@ -153,25 +153,64 @@ class MediaStoreSaver(
     }
 }
 
-/** Файл у SAF-теці: створюється одразу, але [discard] видаляє його при збої/скасуванні. */
+/**
+ * SAF не має аналога MediaStore.IS_PENDING. Тому файл записується під
+ * унікальною staging-назвою, перевіряється, а в commit-точці перейменовується
+ * у фінальну назву. Якщо провайдер не підтримує rename, публікація відхиляється
+ * і staging-файл видаляється — неповний файл не видається за готовий.
+ */
+class DocumentPublisher<ID>(
+    private val rename: (ID, String) -> ID?,
+    private val delete: (ID) -> Unit,
+) {
+    private var publishedId: ID? = null
+    private var discarded = false
+
+    @Synchronized
+    fun publish(stagingId: ID, finalName: String): ID? {
+        if (discarded) return null
+        publishedId?.let { return it }
+        val renamed = rename(stagingId, finalName) ?: return null
+        publishedId = renamed
+        return renamed
+    }
+
+    @Synchronized
+    fun discard(stagingId: ID) {
+        if (discarded || publishedId != null) return
+        discarded = true
+        runCatching { delete(stagingId) }
+    }
+}
+
+/** SAF staging-файл, який отримує фінальну назву лише після успішної перевірки. */
 class DocumentPendingSave(
     private val context: Context,
-    override val uri: Uri,
+    private val stagingUri: Uri,
+    private val finalName: String,
     override val sizeBytes: Long,
     override val inspection: MediaInspection,
 ) : PendingSave {
-    @Volatile private var discarded = false
-    @Volatile private var published = false
+    private val publisher = DocumentPublisher<Uri>(
+        rename = { uri, name -> DocumentsContract.renameDocument(context.contentResolver, uri, name) },
+        delete = { uri -> DocumentsContract.deleteDocument(context.contentResolver, uri) },
+    )
 
+    @Volatile private var publishedUri: Uri? = null
+
+    override val uri: Uri
+        get() = publishedUri ?: stagingUri
+
+    @Synchronized
     override fun publish(): Boolean {
-        if (discarded) return false
-        published = true
+        publishedUri?.let { return true }
+        val renamed = publisher.publish(stagingUri, finalName) ?: return false
+        publishedUri = renamed
         return true
     }
 
     override fun discard() {
-        if (discarded || published) return
-        discarded = true
-        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+        if (publishedUri != null) return
+        publisher.discard(stagingUri)
     }
 }

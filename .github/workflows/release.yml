@@ -24,18 +24,23 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Accept Android SDK licenses
+      - name: Verify Android SDK and accept licenses
+        shell: bash
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
+          set -euo pipefail
+          : "${ANDROID_HOME:?ANDROID_HOME is not configured}"
+          test -d "$ANDROID_HOME"
           SDKMANAGER="$(command -v sdkmanager || true)"
-          if [ -z "$SDKMANAGER" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -z "$SDKMANAGER" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           fi
-          if [ -n "$SDKMANAGER" ]; then
-            (yes || true) | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          else
-            echo "sdkmanager not found; using preinstalled SDK licenses"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android SDK command-line tools (sdkmanager) are missing"
+            exit 1
           fi
+          echo "Using SDK manager: $SDKMANAGER"
+          "$SDKMANAGER" --version
+          "$SDKMANAGER" --licenses < <(yes)
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Prepare signing keystore

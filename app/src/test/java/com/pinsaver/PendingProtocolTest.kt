@@ -232,4 +232,35 @@ class PendingProtocolTest {
         }
         assertEquals(7L, published.sizeBytes)
     }
+    @Test
+    fun `SAF staging file is renamed only at publish and returns final document id`() {
+        val events = mutableListOf<String>()
+        val publisher = DocumentPublisher<String>(
+            rename = { id, name ->
+                events += "rename($id,$name)"
+                "final:$name"
+            },
+            delete = { id -> events += "delete($id)" },
+        )
+
+        assertEquals("final:video.mp4", publisher.publish("staging-1", "video.mp4"))
+        assertEquals(listOf("rename(staging-1,video.mp4)"), events)
+        assertEquals("final:video.mp4", publisher.publish("staging-1", "video.mp4"))
+        assertEquals(1, events.size)
+    }
+
+    @Test
+    fun `SAF rename failure does not mark staging file published and can be discarded`() {
+        val events = mutableListOf<String>()
+        val publisher = DocumentPublisher<String>(
+            rename = { _, _ -> events += "rename-failed"; null },
+            delete = { id -> events += "delete($id)" },
+        )
+
+        assertEquals(null, publisher.publish("staging-2", "video.mp4"))
+        publisher.discard("staging-2")
+        assertEquals(listOf("rename-failed", "delete(staging-2)"), events)
+        assertEquals(null, publisher.publish("staging-2", "video.mp4"))
+    }
+
 }
