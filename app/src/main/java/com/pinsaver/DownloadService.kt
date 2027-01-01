@@ -380,8 +380,11 @@ class DownloadService : Service() {
             treeUri,
             DocumentsContract.getTreeDocumentId(treeUri),
         )
-        val docUri = DocumentsContract.createDocument(contentResolver, parentDocumentUri, mime, fileName)
-            ?: throw IOException("не вдалося створити файл у обраній теці")
+        // SAF не підтримує IS_PENDING: записуємо під унікальною staging-назвою,
+        // а фінальну назву встановлюємо лише після валідації у DocumentPendingSave.publish().
+        val stagingName = ".$fileName.pinsaver-${UUID.randomUUID()}.pending"
+        val docUri = DocumentsContract.createDocument(contentResolver, parentDocumentUri, mime, stagingName)
+            ?: throw IOException("не вдалося створити тимчасовий файл у обраній теці")
         try {
             var result: MediaDownloader.Result? = null
             contentResolver.openOutputStream(docUri)?.use { out ->
@@ -393,7 +396,7 @@ class DownloadService : Service() {
             val inspection = MediaValidator.requireValid(this, docUri, config.mode, isCancelled)
             if (isCancelled()) throw DownloadCancelledException()
             val size = SavedFiles.querySize(this, docUri)?.takeIf { it > 0 } ?: download.bytesWritten
-            return DocumentPendingSave(this, docUri, size, inspection)
+            return DocumentPendingSave(this, docUri, fileName, size, inspection)
         } catch (e: Throwable) {
             runCatching { DocumentsContract.deleteDocument(contentResolver, docUri) }
             throw e
