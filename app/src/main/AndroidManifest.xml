@@ -10,23 +10,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!--
-        «Маленький додаток»: без власного екрана й без launcher-іконки.
-        Єдина точка входу — системне «Поділитися» з будь-якого додатка
-        (Pinterest, браузер, Telegram…).
+        Компактний застосунок: головна точка входу — системне «Поділитися»
+        з будь-якого додатка (Pinterest, браузер, Telegram…), а лаунчер веде
+        в налаштування.
     -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.PinSaver">
 
         <!-- Лаунчер: відкриває налаштування (тека, якість, зміст, Wi-Fi). -->
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
-            android:label="@string/settings_title"
-            android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+            android:label="@string/settings_title">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -37,14 +36,13 @@
         <activity
             android:name=".HistoryActivity"
             android:exported="false"
-            android:label="@string/history_title"
-            android:theme="@android:style/Theme.Material.Light.DarkActionBar" />
+            android:label="@string/history_title" />
 
         <activity
             android:name=".ShareReceiverActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@style/Theme.PinSaver.Translucent">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

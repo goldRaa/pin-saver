@@ -28,6 +28,10 @@ object HlsPlaylist {
         val init: Range?,
         val segments: List<Range>,
         val durationSeconds: Double,
+        /** `#EXT-X-KEY:METHOD=…` відмінний від NONE → контент зашифрований. */
+        val encrypted: Boolean = false,
+        /** Чи був `#EXT-X-ENDLIST` (VOD-плейлист завершений). */
+        val endList: Boolean = false,
     )
 
     private val attrRegex = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
@@ -89,16 +93,37 @@ object HlsPlaylist {
         var pendingOffset: Long? = null
         var lastUri: String? = null
         var lastEnd = 0L
+        var encrypted = false
+        var endList = false
 
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             when {
                 line.startsWith("#EXT-X-MAP:") -> {
                     val attrs = attributes(line.substringAfter(':'))
-                    val uri = attrs["URI"]?.trim('"') ?: continue
-                    val (length, offset) = parseByteRange(attrs["BYTERANGE"])
-                    init = Range(resolve(baseUrl, uri), offset, length)
+                    val uri = attrs["URI"]?.trim('"')?.takeIf { it.isNotBlank() } ?: continue
+                    // Підтримуємо один init-сегмент: перший MAP фіксуємось, повторні ігноруємо.
+                    if (init == null) {
+                        val byteRange = attrs["BYTERANGE"]
+                        init = if (byteRange.isNullOrBlank()) {
+                            // EXT-X-MAP без BYTERANGE — весь ресурс за URI.
+                            Range(resolve(baseUrl, uri), 0, -1)
+                        } else {
+                            Range(
+                                resolve(baseUrl, uri),
+                                byteRange.substringAfter('@', "").toLongOrNull() ?: 0L,
+                                byteRange.substringBefore('@').toLongOrNull() ?: -1L,
+                            )
+                        }
+                    }
                 }
+                line.startsWith("#EXT-X-KEY:") -> {
+                    val method = attributes(line.substringAfter(':'))["METHOD"]
+                    if (!method.isNullOrBlank() && !method.equals("NONE", ignoreCase = true)) {
+                        encrypted = true
+                    }
+                }
+                line == "#EXT-X-ENDLIST" -> endList = true
                 line.startsWith("#EXT-X-BYTERANGE:") -> {
                     val value = line.substringAfter(':')
                     pendingLength = value.substringBefore('@').toLongOrNull()
@@ -125,19 +150,31 @@ object HlsPlaylist {
                 }
             }
         }
-        return Media(init, segments, duration)
+        return Media(init, segments, duration, encrypted, endList)
+    }
+
+    /**
+     * Сумарний розмір медіа в байтах, якщо він відомий точно (усі сегменти мають
+     * BYTERANGE). Якщо бодай один сегмент без BYTERANGE — null: точний відсоток
+     * завантаження обчислити неможливо.
+     */
+    fun expectedBytes(media: Media): Long? {
+        var total = 0L
+        media.init?.let {
+            if (it.length < 0) return null
+            total += it.length
+        }
+        for (segment in media.segments) {
+            if (segment.length < 0) return null
+            total += segment.length
+        }
+        return total
     }
 
     private fun attributes(text: String): Map<String, String> =
         attrRegex.findAll(text).associate { m ->
             m.groupValues[1] to m.groupValues[2].trim('"')
         }
-
-    private fun parseByteRange(value: String?): Pair<Long, Long> {
-        if (value.isNullOrBlank()) return 0L to 0L
-        return (value.substringBefore('@').toLongOrNull() ?: 0L) to
-            (value.substringAfter('@', "").toLongOrNull() ?: 0L)
-    }
 
     fun resolve(base: String, uri: String): String {
         if (uri.startsWith("http://") || uri.startsWith("https://")) return uri

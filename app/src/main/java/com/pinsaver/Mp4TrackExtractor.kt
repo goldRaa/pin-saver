@@ -6,7 +6,6 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
 import java.io.IOException
-import java.nio.ByteBuffer
 
 /** Copies one encoded MP4 track into a standalone MP4/M4A container without re-encoding. */
 internal object Mp4TrackExtractor {
@@ -28,22 +27,16 @@ internal object Mp4TrackExtractor {
             muxer.start()
             started = true
 
-            val declaredMax = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-            } else {
-                0
-            }
-            val buffer = ByteBuffer.allocate(maxOf(4 shl 20, declaredMax))
+            val samples = SampleBuffer(SampleBuffer.initialCapacity(listOf(format)))
             val info = MediaCodec.BufferInfo()
             while (true) {
-                buffer.clear()
-                val size = extractor.readSampleData(buffer, 0)
+                val size = samples.readSample(extractor)
                 if (size < 0) break
                 info.offset = 0
                 info.size = size
                 info.presentationTimeUs = extractor.sampleTime
                 info.flags = extractor.sampleFlags
-                muxer.writeSampleData(outputTrack, buffer, info)
+                muxer.writeSampleData(outputTrack, samples.buffer, info)
                 extractor.advance()
             }
         } finally {

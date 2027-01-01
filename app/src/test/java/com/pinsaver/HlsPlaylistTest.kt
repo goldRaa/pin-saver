@@ -107,6 +107,69 @@ class HlsPlaylistTest {
         val m = HlsPlaylist.parseMedia(text, base)
         assertEquals(1, m.segments.size)
         assertEquals(-1L, m.segments[0].length)
+        assertEquals(-1L, m.segments[0].length)
         assertNull(m.init)
+    }
+
+    @Test
+    fun `expected bytes is null when any segment size is unknown`() {
+        val unknown = HlsPlaylist.parseMedia("#EXTM3U\n#EXTINF:2\nseg1.ts\n", base)
+        assertNull(HlsPlaylist.expectedBytes(unknown))
+        val known = HlsPlaylist.parseMedia(media, base)
+        assertEquals(999L + 1489921L + 1453896L + 900000L, HlsPlaylist.expectedBytes(known))
+    }
+
+    @Test
+    fun `detects unsupported aes encryption`() {
+        val text = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+            #EXTINF:2
+            seg1.ts
+        """.trimIndent()
+        assertEquals(true, HlsPlaylist.parseMedia(text, base).encrypted)
+        val clear = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=NONE
+            #EXTINF:2
+            seg1.ts
+        """.trimIndent()
+        assertEquals(false, HlsPlaylist.parseMedia(clear, base).encrypted)
+    }
+
+    @Test
+    fun `reports endlist presence and parses playlist without it`() {
+        val noEnd = "#EXTM3U\n#EXTINF:2\nseg1.ts\n"
+        val m1 = HlsPlaylist.parseMedia(noEnd, base)
+        assertEquals(false, m1.endList)
+        assertEquals(1, m1.segments.size)
+        val withEnd = "${noEnd.trimEnd()}\n#EXT-X-ENDLIST\n"
+        assertEquals(true, HlsPlaylist.parseMedia(withEnd, base).endList)
+    }
+
+    @Test
+    fun `init map without byterange means whole resource and first map wins`() {
+        val text = """
+            #EXTM3U
+            #EXT-X-MAP:URI="init1.mp4"
+            #EXTINF:2
+            s1.m4s
+            #EXT-X-MAP:URI="init2.mp4"
+            #EXTINF:2
+            s2.m4s
+        """.trimIndent()
+        val m = HlsPlaylist.parseMedia(text, base)
+        assertEquals(HlsPlaylist.Range("https://v1.pinimg.com/videos/iht/hls/be/d9/b1/init1.mp4", 0, -1), m.init)
+        assertEquals(2, m.segments.size)
+        assertNull(HlsPlaylist.expectedBytes(m))
+    }
+
+    @Test
+    fun `garbage playlist produces empty media without crash`() {
+        val m = HlsPlaylist.parseMedia("", base)
+        assertEquals(0, m.segments.size)
+        assertEquals(0.0, m.durationSeconds, 0.0001)
+        assertNull(m.init)
+        assertEquals(0L, HlsPlaylist.expectedBytes(m))
     }
 }

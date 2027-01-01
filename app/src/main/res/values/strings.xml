@@ -31,7 +31,7 @@
     <string name="mode_audio">Лише звук (m4a)</string>
     <string name="settings_wifi_only">Лише нелімітна мережа (Wi-Fi)</string>
     <string name="settings_confirm">Питати перед завантаженням</string>
-    <string name="toast_wifi_only">Підключіться до Wi-Fi або вимкніть це в налаштуваннях</string>
+    <string name="toast_wifi_only">Потрібна Wi-Fi або інша нелімітна мережа (вимкнути можна в налаштуваннях)</string>
     <string name="toast_not_video_service">Це посилання не на відео</string>
 
     <!-- Діалог підтвердження -->
@@ -54,4 +54,42 @@
     <string name="dup_message">Це відео є в історії: «%1$s». Відкрити замість повторного завантаження?</string>
     <string name="dup_open">Відкрити</string>
     <string name="dup_download">Завантажити знову</string>
+
+    <!-- Черга, скасування, пакетне завантаження -->
+    <string name="notif_cancelled">Завантаження скасовано</string>
+    <string name="notif_action_cancel">Скасувати</string>
+    <string name="toast_already_queued">Це відео вже в черзі на завантаження</string>
+    <string name="toast_queue_full">Черга завантажень переповнена</string>
+    <string name="batch_title">Знайдено %1$d посилань</string>
+    <string name="batch_message">Завантажити всі %1$d відео послідовно з поточними налаштуваннями?</string>
+
+    <!-- Історія: сортування, метадані, дії з файлом -->
+    <string name="history_sort_newest">Новіші спершу</string>
+    <string name="history_sort_oldest">Старіші спершу</string>
+    <string name="history_sort_size">Найбільші спершу</string>
+    <string name="history_sort_title">За назвою</string>
+    <string name="history_unavailable_badge">файл недоступний</string>
+    <string name="history_unavailable_message">Файл видалено або переміщено. Завантажити ще раз?</string>
+    <string name="history_redownload">Завантажити знову</string>
+    <string name="history_redownload_started">Завантаження розпочато</string>
+    <string name="history_copy_link">Копіювати посилання</string>
+    <string name="history_link_copied">Посилання скопійовано</string>
+    <string name="history_delete_download">Видалити завантаження</string>
+    <string name="history_delete_download_confirm">Видалити файл із пристрою разом із записом історії?</string>
+    <string name="history_deleted">Файл видалено</string>
+    <string name="history_delete_file_failed">Не вдалося видалити файл (немає дозволу)</string>
+    <string name="history_open_failed">Не вдалося відкрити файл</string>
+
+    <!-- Налаштування: стан теки, сховище, скидання -->
+    <string name="settings_folder_missing_permission">доступ втрачено</string>
+    <string name="settings_folder_regrant">Надати доступ знову</string>
+    <string name="settings_reset_defaults">Скинути налаштування</string>
+    <string name="settings_reset_defaults_confirm">Скинути всі налаштування до типових? Історія та файли не зміняться.</string>
+    <string name="settings_reset_done">Налаштування скинуто</string>
+    <string name="settings_storage_entries">Історія: %1$d • %2$s</string>
+    <string name="settings_storage_temp">Тимчасовий кеш: %1$s</string>
+    <string name="settings_clear_cache">Очистити застарілий кеш</string>
+    <string name="settings_cache_cleared">Застарілий кеш очищено</string>
+    <string name="settings_cache_empty">Немає застарілих тимчасових файлів</string>
+    <string name="settings_diagnostics">Остання помилка</string>
 </resources>

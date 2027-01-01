@@ -31,7 +31,7 @@
     <string name="mode_audio">Только звук (m4a)</string>
     <string name="settings_wifi_only">Только нелимитная сеть (Wi-Fi)</string>
     <string name="settings_confirm">Спрашивать перед загрузкой</string>
-    <string name="toast_wifi_only">Подключитесь к Wi-Fi или отключите это в настройках</string>
+    <string name="toast_wifi_only">Нужна Wi-Fi или другая нелимитная сеть (отключить можно в настройках)</string>
     <string name="toast_not_video_service">Это ссылка не на видео</string>
 
     <!-- Диалог подтверждения -->
@@ -54,4 +54,42 @@
     <string name="dup_message">Это видео есть в истории: «%1$s». Открыть вместо повторной загрузки?</string>
     <string name="dup_open">Открыть</string>
     <string name="dup_download">Загрузить снова</string>
+
+    <!-- Очередь, отмена, пакетная загрузка -->
+    <string name="notif_cancelled">Загрузка отменена</string>
+    <string name="notif_action_cancel">Отменить</string>
+    <string name="toast_already_queued">Это видео уже в очереди на загрузку</string>
+    <string name="toast_queue_full">Очередь загрузок переполнена</string>
+    <string name="batch_title">Найдено %1$d ссылок</string>
+    <string name="batch_message">Загрузить все %1$d видео последовательно с текущими настройками?</string>
+
+    <!-- История: сортировка, метаданные, действия с файлом -->
+    <string name="history_sort_newest">Новые сначала</string>
+    <string name="history_sort_oldest">Старые сначала</string>
+    <string name="history_sort_size">Крупные сначала</string>
+    <string name="history_sort_title">По названию</string>
+    <string name="history_unavailable_badge">файл недоступен</string>
+    <string name="history_unavailable_message">Файл удалён или перемещён. Загрузить снова?</string>
+    <string name="history_redownload">Загрузить снова</string>
+    <string name="history_redownload_started">Загрузка начата</string>
+    <string name="history_copy_link">Копировать ссылку</string>
+    <string name="history_link_copied">Ссылка скопирована</string>
+    <string name="history_delete_download">Удалить загрузку</string>
+    <string name="history_delete_download_confirm">Удалить файл с устройства вместе с записью истории?</string>
+    <string name="history_deleted">Файл удалён</string>
+    <string name="history_delete_file_failed">Не удалось удалить файл (нет разрешения)</string>
+    <string name="history_open_failed">Не удалось открыть файл</string>
+
+    <!-- Настройки: состояние папки, хранилище, сброс -->
+    <string name="settings_folder_missing_permission">доступ потерян</string>
+    <string name="settings_folder_regrant">Дать доступ снова</string>
+    <string name="settings_reset_defaults">Сбросить настройки</string>
+    <string name="settings_reset_defaults_confirm">Сбросить все настройки по умолчанию? История и файлы не изменятся.</string>
+    <string name="settings_reset_done">Настройки сброшены</string>
+    <string name="settings_storage_entries">История: %1$d • %2$s</string>
+    <string name="settings_storage_temp">Временный кеш: %1$s</string>
+    <string name="settings_clear_cache">Очистить устаревший кеш</string>
+    <string name="settings_cache_cleared">Устаревший кеш очищен</string>
+    <string name="settings_cache_empty">Нет устаревших временных файлов</string>
+    <string name="settings_diagnostics">Последняя ошибка</string>
 </resources>

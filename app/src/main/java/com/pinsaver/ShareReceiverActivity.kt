@@ -10,20 +10,35 @@ import android.widget.RadioGroup
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * Share-ціль: отримує текст від Pinterest/браузера, витягує посилання
- * і передає роботу [DownloadService]. Власного UI не має.
+ * і передає роботу [DownloadService]. Власного UI не має (крім діалогів).
  */
 class ShareReceiverActivity : ComponentActivity() {
 
-    private var pendingUrl: String? = null
+    private var pendingUrls: List<String>? = null
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
     private val storagePermissionLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        val url = pendingUrl
-        pendingUrl = null
-        if (granted && url != null) continueWithUrl(url) else {
+        val urls = pendingUrls
+        pendingUrls = null
+        if (granted && urls != null) continueWithUrls(urls) else {
             toast(getString(R.string.toast_failed, "storage permission denied"))
             finish()
         }
@@ -33,15 +48,9 @@ class ShareReceiverActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val text = intent?.getStringExtra(Intent.EXTRA_TEXT)
             ?: intent?.getStringExtra(Intent.EXTRA_SUBJECT)
-        val url = PinLinkParser.findPinterestUrl(text)
-        if (url == null) {
+        val urls = normaliseUrls(PinLinkParser.findAllPinterestUrls(text))
+        if (urls.isEmpty()) {
             toast(getString(R.string.toast_no_link))
-            finish()
-            return
-        }
-        val pinId = PinLinkParser.pinIdFrom(url)
-        if (pinId == null && !PinLinkParser.isShortLink(url)) {
-            toast(getString(R.string.toast_bad_link))
             finish()
             return
         }
@@ -51,29 +60,98 @@ class ShareReceiverActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            pendingUrl = url
+            pendingUrls = urls
             storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             return
         }
-        continueWithUrl(url)
+        continueWithUrls(urls)
+    }
+
+    override fun onDestroy() {
+        uiScope.cancel()
+        super.onDestroy()
+    }
+
+    /** Повні Pinterest URL нормалізуємо до канонічного вигляду (той самий пін — один URL). */
+    private fun normaliseUrls(raw: List<String>): List<String> =
+        raw.map { url -> PinLinkParser.pinIdFrom(url)?.let(PinLinkParser::canonicalPinUrl) ?: url }
+            .distinct()
+
+    private fun continueWithUrls(urls: List<String>) {
+        if (urls.size > 1) {
+            showBatchDialog(urls)
+            return
+        }
+        continueWithUrl(urls[0])
+    }
+
+    /** Пакетне збереження: кілька посилань в одному Share Intent стають у чергу. */
+    private fun showBatchDialog(urls: List<String>) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.batch_title, urls.size))
+            .setMessage(getString(R.string.batch_message, urls.size))
+            .setNegativeButton(R.string.dialog_cancel) { _, _ -> finish() }
+            .setPositiveButton(R.string.dialog_download) { _, _ ->
+                val config = DownloadConfig.from(SettingsStore.get(this))
+                urls.forEach { DownloadService.start(this, it, config) }
+                finish()
+            }
+            .show()
     }
 
     private fun continueWithUrl(url: String) {
+        if (PinLinkParser.isShortLink(url) && PinLinkParser.pinIdFrom(url) == null) {
+            // Короткий pin.it: спершу розкриваємо до /pin/<id>/, щоб дубль-детект
+            // працював за ідентифікатором піна, а не за формою URL.
+            resolveAndContinue(url)
+            return
+        }
+        onResolvedUrl(url)
+    }
+
+    private fun resolveAndContinue(shortUrl: String) {
+        uiScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching { LinkResolver.resolve(client, shortUrl) }.getOrDefault(shortUrl)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            onResolvedUrl(resolved)
+        }
+    }
+
+    private fun onResolvedUrl(url: String) {
+        if (isFinishing || isDestroyed) return
         val pinId = PinLinkParser.pinIdFrom(url)
-        // Дубль-детект: якщо цей пін уже завантажений — пропонуємо відкрити
-        // наявний файл замість повторного завантаження.
-        val existing = pinId?.let { HistoryStore(this).find(it) }
+        if (pinId == null && !PinLinkParser.isShortLink(url)) {
+            toast(getString(R.string.toast_bad_link))
+            finish()
+            return
+        }
+        if (PinLinkParser.isShortLink(url)) {
+            // Не вдалося розкрити — сервіс спробує ще раз самостійно.
+            startWithConfig(url, DownloadConfig.from(SettingsStore.get(this)))
+            finish()
+            return
+        }
+        // Дубль-детект лише за ЖИВИМ файлом: запис для видаленого файла
+        // прибирається, щоб повторне завантаження не блокувалось.
+        val existing = pinId?.let { id ->
+            HistoryStore(this).findDownloaded(id) { uri -> SavedFiles.isAvailable(this, uri) }
+        }
         if (existing != null) {
             showDuplicateDialog(url, existing)
             return
         }
-
         if (SettingsStore.get(this).confirm) {
             showConfirmDialog(url)
         } else {
-            DownloadService.start(this, url)
+            startWithConfig(url, DownloadConfig.from(SettingsStore.get(this)))
             finish()
         }
+    }
+
+    private fun startWithConfig(url: String, config: DownloadConfig) {
+        DownloadService.start(this, url, config)
     }
 
     /** «Вже завантажено» — відкрити наявний файл або завантажити знову. */
@@ -83,20 +161,26 @@ class ShareReceiverActivity : ComponentActivity() {
             .setMessage(getString(R.string.dup_message, entry.title.ifBlank { entry.pinId }))
             .setNeutralButton(R.string.dialog_cancel) { _, _ -> finish() }
             .setNegativeButton(R.string.dup_download) { _, _ ->
-                DownloadService.start(this, url)
+                startWithConfig(url, DownloadConfig.from(SettingsStore.get(this)))
                 finish()
             }
             .setPositiveButton(R.string.dup_open) { _, _ ->
-                startActivity(
-                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(entry.uri))
-                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                )
+                runCatching {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(entry.uri))
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                    )
+                }.onFailure { toast(getString(R.string.history_open_failed)) }
                 finish()
             }
             .show()
     }
 
-    /** Діалог «Завантажити?» із вибором якості й змісту на цей раз. */
+    /**
+     * Діалог «Завантажити?» із вибором якості й змісту НА ЦЕЙ РАЗ.
+     * Вибір передається як незмінний [DownloadConfig] у сервіс і НЕ змінює
+     * постійних налаштувань користувача.
+     */
     private fun showConfirmDialog(url: String) {
         val settings = SettingsStore.get(this)
         val view = layoutInflater.inflate(R.layout.dialog_confirm, null)
@@ -112,7 +196,7 @@ class ShareReceiverActivity : ComponentActivity() {
         var selectedQuality = settings.quality
         var selectedMode = settings.mode
 
-        // Слухачи на групах (не на кнопках) — інакше RadioGroup перестане знімати
+        // Слухачі на групах (не на кнопках) — інакше RadioGroup перестане знімати
         // вибір з сусідніх варіантів.
         fun checkedIndex(group: RadioGroup): Int =
             (0 until group.childCount).indexOfFirst { i ->
@@ -145,9 +229,8 @@ class ShareReceiverActivity : ComponentActivity() {
             .setView(view)
             .setNegativeButton(R.string.dialog_cancel) { _, _ -> finish() }
             .setPositiveButton(R.string.dialog_download) { _, _ ->
-                SettingsStore.setQuality(this, selectedQuality)
-                SettingsStore.setMode(this, selectedMode)
-                DownloadService.start(this, url)
+                val config = DownloadConfig.from(settings, selectedQuality, selectedMode)
+                startWithConfig(url, config)
                 finish()
             }
             .show()

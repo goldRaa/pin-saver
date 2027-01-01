@@ -6,7 +6,6 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
 import java.io.OutputStream
-import java.nio.ByteBuffer
 
 /**
  * Зливає fMP4-відео і fMP4-аудіо (HLS init + сегменти) в один MP4 без перекодування.
@@ -29,7 +28,7 @@ class FMp4Muxer(
         val muxed = File(videoFile.parentFile, "muxed.mp4")
         try {
             mux(muxed, progress)
-            muxed.inputStream().use { it.copyTo(out) }
+            muxed.inputStream().buffered(1 shl 16).use { it.copyTo(out, 1 shl 16) }
         } finally {
             muxed.delete()
         }
@@ -54,7 +53,7 @@ class FMp4Muxer(
                 extractor.selectTrack(index)
                 val format = extractor.getTrackFormat(index)
                 val outputIndex = activeMuxer.addTrack(format)
-                TrackCopy(extractor, outputIndex, it.file.length())
+                TrackCopy(extractor, outputIndex, it.file.length(), format)
             }
             activeMuxer.start()
             started = true
@@ -71,11 +70,10 @@ class FMp4Muxer(
         tracks: List<TrackCopy>,
         progress: Progress?,
     ) {
-        val bufferSize = 4 shl 20
-        val buffer = ByteBuffer.allocate(bufferSize)
+        // Адаптивний розмір під фактичні семпли: великі семпли більше не
+        // впираються у фіксовані 4 МБ, а пам'ять обмежена зверху.
+        val samples = SampleBuffer(SampleBuffer.initialCapacity(tracks.map { it.format }))
         val info = MediaCodec.BufferInfo()
-        // Очікуваний обсяг для прогресу: розміри вхідних потоків (без перекодування
-        // вихід приблизно дорівнює сумі).
         val totalFinal = tracks.sumOf { it.sourceBytes }
         var written = 0L
 
@@ -89,8 +87,7 @@ class FMp4Muxer(
                 next.done = true
                 continue
             }
-            buffer.clear()
-            val size = extractor.readSampleData(buffer, 0)
+            val size = samples.readSample(extractor)
             if (size < 0) {
                 next.done = true
                 continue
@@ -99,7 +96,7 @@ class FMp4Muxer(
             info.size = size
             info.presentationTimeUs = time
             info.flags = extractor.sampleFlags
-            muxer.writeSampleData(next.outputIndex, buffer, info)
+            muxer.writeSampleData(next.outputIndex, samples.buffer, info)
             extractor.advance()
             written += size
             progress?.onProgress(
@@ -138,6 +135,7 @@ class FMp4Muxer(
         val extractor: MediaExtractor,
         val outputIndex: Int,
         val sourceBytes: Long,
+        val format: MediaFormat,
     ) {
         var done = false
     }

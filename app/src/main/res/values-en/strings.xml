@@ -31,7 +31,7 @@
     <string name="mode_audio">Audio only (m4a)</string>
     <string name="settings_wifi_only">Unmetered network only (Wi-Fi)</string>
     <string name="settings_confirm">Ask before downloading</string>
-    <string name="toast_wifi_only">Connect to Wi-Fi or disable this in settings</string>
+    <string name="toast_wifi_only">Wi-Fi or another unmetered network is required (you can turn this off in settings)</string>
     <string name="toast_not_video_service">This link is not a video</string>
 
     <!-- Confirm dialog -->
@@ -54,4 +54,42 @@
     <string name="dup_message">This video is in your history: «%1$s». Open it instead of downloading again?</string>
     <string name="dup_open">Open</string>
     <string name="dup_download">Download again</string>
+
+    <!-- Queue, cancel, batch -->
+    <string name="notif_cancelled">Download cancelled</string>
+    <string name="notif_action_cancel">Cancel</string>
+    <string name="toast_already_queued">This video is already queued for download</string>
+    <string name="toast_queue_full">Download queue is full</string>
+    <string name="batch_title">%1$d links found</string>
+    <string name="batch_message">Download all %1$d videos one after another with current settings?</string>
+
+    <!-- History: sorting, metadata, file actions -->
+    <string name="history_sort_newest">Newest first</string>
+    <string name="history_sort_oldest">Oldest first</string>
+    <string name="history_sort_size">Largest first</string>
+    <string name="history_sort_title">By title</string>
+    <string name="history_unavailable_badge">file unavailable</string>
+    <string name="history_unavailable_message">The file was deleted or moved. Download again?</string>
+    <string name="history_redownload">Download again</string>
+    <string name="history_redownload_started">Download started</string>
+    <string name="history_copy_link">Copy link</string>
+    <string name="history_link_copied">Link copied</string>
+    <string name="history_delete_download">Delete download</string>
+    <string name="history_delete_download_confirm">Delete the file from the device together with the history entry?</string>
+    <string name="history_deleted">File deleted</string>
+    <string name="history_delete_file_failed">Couldn\'t delete the file (no permission)</string>
+    <string name="history_open_failed">Couldn\'t open the file</string>
+
+    <!-- Settings: folder state, storage, reset -->
+    <string name="settings_folder_missing_permission">access lost</string>
+    <string name="settings_folder_regrant">Grant access again</string>
+    <string name="settings_reset_defaults">Reset settings</string>
+    <string name="settings_reset_defaults_confirm">Reset all settings to defaults? History and files are kept.</string>
+    <string name="settings_reset_done">Settings reset</string>
+    <string name="settings_storage_entries">History: %1$d • %2$s</string>
+    <string name="settings_storage_temp">Temporary cache: %1$s</string>
+    <string name="settings_clear_cache">Clear stale cache</string>
+    <string name="settings_cache_cleared">Stale cache cleared</string>
+    <string name="settings_cache_empty">No stale temporary files</string>
+    <string name="settings_diagnostics">Last error</string>
 </resources>

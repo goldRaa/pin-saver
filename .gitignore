@@ -7,6 +7,11 @@ app/build/
 # Local SDK path
 local.properties
 
+# Release signing secrets (never commit)
+keystore.properties
+*.jks
+*.keystore
+
 # APK artifacts (build outputs are reproducible)
 *.apk
 *.aab
